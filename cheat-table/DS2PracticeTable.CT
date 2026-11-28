@@ -1,0 +1,3200 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CheatTable CheatEngineTableVersion="45">
+  <CheatEntries>
+    <CheatEntry>
+      <ID>0</ID>
+      <Description>"DS2 Practice Table 0.2.4-dev (tick to start: game at the title screen or in game, Steam in Offline Mode)"</Description>
+      <Options moHideChildren="1" moDeactivateChildrenAsWell="1"/>
+      <VariableType>Auto Assembler Script</VariableType>
+      <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- ======================================================================================== DS2 Practice Table: core
+-- Dark Souls II: Scholar of the First Sin, Steam PC 1.0.3.0 (DarkSoulsII.exe, image size 0x1D76000).
+-- Built by tools\ce_practice.py on 2026-11-11 (table version 0.2.4-dev). Source: table\core.lua.
+-- The shared part every entry under "DS2 Practice Table" uses:
+--  * finds the game, checks its version, and checks the class (MSVC RTTI) of every object before using it
+--  * the offline rule: changes only while Steam is in Offline Mode and the game has no network connection outside
+--    this PC; checked when the table is ticked and again every 10 s; if a check fails, every change is undone and the
+--    table switches itself off. A safety net, not a guarantee: play offline.
+--  * a log of every change (address, old and new value) in Documents\DS2 Practice Table
+--  * a 0.25 s timer that keeps the entries' settings applied across loading screens
+-- The core itself writes nothing to the game.
+
+DS2PT = DS2PT or {}
+local P = DS2PT
+P.VERSION = "0.2.4-dev"
+P.EXE, P.IMAGE_SIZE = "DarkSoulsII.exe", 0x1D76000
+-- addresses relative to the exe (1.0.3.0); "tools\ce_practice.py check" recomputes them from the exe file
+P.RVA = {
+  gmi = 0x16148f0,                          -- static pointer to GameManagerImp
+  vt = {GameManagerImp = 0x10c4c68, PlayerCtrl = 0x10e4bb8, CharacterCtrl = 0x10df218,
+        ChrAi = 0x10edb78},
+  text = 0x1000, textSize = 0x10a4a00,  -- the game's code (first .text section)
+  hookSite = 0x42783a,                    -- repeat-attack hook site: mov ecx,[rdi+35C] / mov r8b,1
+}
+P.HOOK_PATTERN = "83 BF 5C 03 00 00 3E 75 ?? 48 8D 8F C8 02 00 00 E8 ?? ?? ?? ?? 48 8D 8F C8 02 00 00 89 87 5C 03 00 00 E8 ?? ?? ?? ?? 8B 8F 5C 03 00 00 41 B0 01 8D 41 CE 83 F8 06"
+P.HOOK_ORIGINAL = "8B 8F 5C 03 00 00 41 B0 01"
+P.HOOK_SITE_OFFSET = 0x27
+P.OFF = {player = 0xD0, param = 0x28, pos = 0x90, hp = 0x168, minHp = 0x16C, maxHp = 0x170, capHp = 0x174,
+         operator = 0xE8, attack = 0x35C}
+P.NORMAL_MIN_HP = -99999
+P.CHR = {CharacterCtrl = true, PlayerCtrl = true}
+P.TICK_MS, P.RECHECK_MS, P.NETSTAT_MS = 250, 10000, 15000
+P.STATE_TEXT = {
+  nogame = "no game attached (Cheat Engine: File &gt; Open Process &gt; DarkSoulsII.exe)",
+  version = "this table is for DarkSoulsII.exe 1.0.3.0 (Scholar of the First Sin, Steam)",
+  starting = "game starting",
+  loading = "title screen or loading",
+  ingame = "in game",
+}
+P.features = P.features or {}   -- name -&gt; {release = f(), tick = f(player), load = f(state, player), process = f()}
+P.accepted = P.accepted or {}   -- "net" / "steam": unknown check results you chose to carry on with (this CE session)
+P.recent = P.recent or {}       -- the last 50 log lines
+P.classCache = P.classCache or {}
+P.gate = P.gate or {ok = false, why = "offline check not done yet"}
+P.broken = P.broken or {}       -- features whose timer work stopped after repeated Cheat Engine errors (this session)
+
+local function hex(v)
+  if v == nil then return "nil" end
+  return string.format("%X", v)
+end
+P.hex = hex
+
+-- ------------------------------------------------------------------------------------------------- memory helpers
+function P.ptr(a)                                -- a pointer stored at a, or nil if it does not look like one
+  if not a then return nil end
+  local v = readQword(a)
+  if v and v &gt; 0x10000 and v &lt; 0x7fffffffffff then return v end
+  return nil
+end
+
+function P.chain(a, ...)                         -- [[[a + o1] + o2] + o3]...; nil when a link is missing
+  local offs = {...}
+  for i = 1, #offs do
+    if not a then return nil end
+    a = P.ptr(a + offs[i])
+  end
+  return a
+end
+
+function P.i32(a) if a then return readInteger(a, true) end end
+function P.f32(a) if a then return readFloat(a) end end
+
+function P.inModule(a)
+  return P.base ~= nil and a ~= nil and a &gt;= P.base and a &lt; P.base + P.IMAGE_SIZE
+end
+
+function P.classOfVtable(vt)                     -- "PlayerCtrl" etc. from MSVC RTTI, or nil
+  if not P.inModule(vt) then return nil end
+  local c = P.classCache[vt]
+  if c ~= nil then return c or nil end
+  local name = false
+  local col = P.ptr(vt - 8)                      -- complete object locator {1, 0, 0, type descriptor RVA, ...}
+  if col and P.inModule(col) and readInteger(col) == 1 then
+    local td = readInteger(col + 0xC)
+    local raw = td and readString(P.base + td + 0x10, 120)
+    if raw and raw ~= "" then name = raw:match("^%.%?AV(.+)@@$") or raw end
+  end
+  P.classCache[vt] = name
+  return name or nil
+end
+
+function P.className(obj) return P.classOfVtable(P.ptr(obj)) end
+
+function P.isChr(obj)
+  local c = obj and P.className(obj)
+  return c ~= nil and P.CHR[c] == true
+end
+
+-- ------------------------------------------------------------------------------------------------ game and state
+function P.process()                             -- the exe's base in the opened process, or nil and "nogame" / "version"
+  local pid = getOpenedProcessID()
+  if not pid or pid == 0 then return nil, "nogame" end
+  local b = getAddressSafe(P.EXE)
+  if not b then return nil, "nogame" end
+  if getModuleSize(P.EXE) ~= P.IMAGE_SIZE then return nil, "version" end
+  if pid ~= P.pid or b ~= P.base then P.newProcess(pid, b) end
+  return b
+end
+
+function P.newProcess(pid, b)                    -- a different game process: old pointers and the old check are void
+  local had = P.pid ~= nil
+  P.pid, P.base, P.classCache, P.vtCheck, P.alloc = pid, b, {}, nil, nil
+  P.state, P.player = nil, nil
+  P.gate = {ok = false, why = "offline check not done yet"}
+  P.cancelCheck()
+  if had then
+    P.log(string.format("a different game process (pid %d): settings for the old one dropped; checking offline again", pid))
+    P.forEach("process")
+  end
+end
+
+function P.status()                              -- state, player PlayerCtrl, GameManagerImp
+  local b, why = P.process()
+  if not b then return why end
+  local gmi = P.ptr(b + P.RVA.gmi)
+  if not gmi or P.className(gmi) ~= "GameManagerImp" then return "starting" end
+  local pc = P.ptr(gmi + P.OFF.player)
+  if not pc or P.className(pc) ~= "PlayerCtrl" then return "loading", nil, gmi end
+  return "ingame", pc, gmi
+end
+
+function P.checkVtables()                        -- the class vtables at their expected places (for the character search)
+  if P.vtCheck then return P.vtCheck.ok, P.vtCheck.why end
+  local bad = {}
+  for name, rva in pairs(P.RVA.vt) do
+    if P.classOfVtable(P.base + rva) ~= name then bad[#bad + 1] = name end
+  end
+  table.sort(bad)
+  P.vtCheck = {ok = #bad == 0, why = #bad == 0 and "ok" or ("not found where expected: " .. table.concat(bad, ", "))}
+  return P.vtCheck.ok, P.vtCheck.why
+end
+
+-- ------------------------------------------------------------------------------------------- characters and target
+function P.chrAi(c)                              -- ChrAi [[[chr + E8] + 18] + 20] (community table), class-checked
+  local ai = P.chain(c, P.OFF.operator, 0x18, 0x20)
+  if ai and P.className(ai) == "ChrAi" then return ai end
+  return nil
+end
+
+-- the character the player is locked on to: the camera's lock-on target, GameManagerImp +20 CameraManager -&gt; +28
+-- IngameCameraOperator -&gt; +B0 -&gt; +18 ExFollowCameraOperator -&gt; +C0 (community table "Targeted Entity Info"; live
+-- 10 Nov). The community table's second route (PlayerCtrl +E8 -&gt; +18 -&gt; +28 -&gt; +90 -&gt; +38) never worked live: dropped.
+function P.lockOn(gmi, pc)
+  if not pc then return nil end
+  local a = P.chain(gmi, 0x20, 0x28, 0xB0, 0x18, 0xC0)
+  if a and a ~= pc and P.isChr(a) then return a, "lock-on" end
+  return nil
+end
+
+-- the attack an AI asked for last. ChrAi +35C is only a hand-off slot (the AI command writes it, the ChrAi update at
+-- exe 0x140427813 consumes it and it reads -1 the rest of the time: live 10 Nov); the update copies the id into the
+-- animation object [ChrAi + 40]: +50 for most ids, +54 (as id - 50) for ids 50-56. Returns the object, +50, +54.
+function P.attackFields(ai)
+  local net = ai and P.ptr(ai + 0x40)
+  if not net then return nil end
+  return net, P.i32(net + 0x50), P.i32(net + 0x54)
+end
+
+function P.mapId(gmi)                            -- an id of the map the player stands in, or nil
+  local w = P.chain(gmi, 0x38, 0x8)
+  if not w then return nil end
+  local cur = P.i32(w + 0x30)
+  if not cur or cur &lt; 0 or cur &gt; 64 then return nil end
+  local slot = P.ptr(w + 0x38 + 8 * cur)
+  return slot and readInteger(slot + 8)
+end
+
+function P.saneHp(c)
+  local hp, max, cap = P.i32(c + P.OFF.hp), P.i32(c + P.OFF.maxHp), P.i32(c + P.OFF.capHp)
+  return hp ~= nil and max ~= nil and cap ~= nil and max &gt; 0 and max &lt; 10000000 and cap &gt;= 0
+         and hp &lt;= math.max(max, cap) + 1 and hp &gt; -1000000
+end
+
+function P.allocationOf(a)                       -- first and end address of the memory block (allocation) holding a
+  local regions = enumMemoryRegions()
+  local ab
+  for i = 1, #regions do
+    local r = regions[i]
+    if a &gt;= r.BaseAddress and a &lt; r.BaseAddress + r.RegionSize then ab = r.AllocationBase; break end
+  end
+  if not ab or ab == 0 then return nil end
+  local lo, hi
+  for i = 1, #regions do
+    local r = regions[i]
+    if r.AllocationBase == ab then
+      if not lo or r.BaseAddress &lt; lo then lo = r.BaseAddress end
+      if not hi or r.BaseAddress + r.RegionSize &gt; hi then hi = r.BaseAddress + r.RegionSize end
+    end
+  end
+  return lo, hi
+end
+
+function P.scan(vartype, value, lo, hi, align)   -- addresses in [lo, hi) holding value, by Cheat Engine's own scanner
+  local ms = createMemScan()
+  local alignType, alignParam = fsmNotAligned, "1"
+  if align and align &gt; 1 then alignType, alignParam = fsmAligned, tostring(align) end
+  ms.firstScan(soExactValue, vartype, rtRounded, value, "", lo, hi, "", alignType, alignParam,
+               true, false, false, false)
+  ms.waitTillDone()                              -- as Cheat Engine's own autorun\monoscript.lua
+  local fl = createFoundList(ms)
+  fl.initialize()
+  local out = {}
+  for i = 0, fl.Count - 1 do out[#out + 1] = tonumber(fl[i], 16) end
+  fl.destroy(); ms.destroy()
+  return out
+end
+
+-- every live character in the player's memory block, the player left out: a search for the CharacterCtrl / PlayerCtrl
+-- vtables (a destroyed object's vtable has been reset to a base class, so a match is alive), each with a sane HP block
+function P.characters(pc)
+  if not pc then return nil, "not in game" end
+  local ok, why = P.checkVtables()
+  if not ok then return nil, why end
+  if not P.alloc or P.alloc.pc ~= pc then
+    local lo, hi = P.allocationOf(pc)
+    if not lo then return nil, "the player's memory block was not found" end
+    P.alloc = {pc = pc, lo = lo, hi = hi}
+  end
+  local found, seen = {}, {}
+  for _, name in ipairs({"CharacterCtrl", "PlayerCtrl"}) do
+    for _, a in ipairs(P.scan(vtQword, hex(P.base + P.RVA.vt[name]), P.alloc.lo, P.alloc.hi, 8)) do
+      if a ~= pc and not seen[a] and P.saneHp(a) then seen[a] = true; found[#found + 1] = a end
+    end
+  end
+  return found
+end
+
+function P.distance(a, b)                        -- metres between two characters (transform translation at +0x90)
+  local ax, ay, az = P.f32(a + P.OFF.pos), P.f32(a + P.OFF.pos + 4), P.f32(a + P.OFF.pos + 8)
+  local bx, by, bz = P.f32(b + P.OFF.pos), P.f32(b + P.OFF.pos + 4), P.f32(b + P.OFF.pos + 8)
+  if not (ax and ay and az and bx and by and bz) then return math.huge end
+  return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2 + (az - bz) ^ 2)
+end
+
+-- ---------------------------------------------------------------------------------------------------- offline rule
+function P.checkFiles()
+  local dir = os.getenv("TEMP") or getCheatEngineDir()
+  return dir .. "\\DS2PracticeTable_check.txt", dir .. "\\DS2PracticeTable_check.tmp"
+end
+
+function P.startCheck()                          -- starts one check in the background (a hidden cmd)
+  if P.check then return end
+  local out, tmp = P.checkFiles()
+  os.remove(out); os.remove(tmp)
+  -- netstat = the game's TCP connections, then where Steam is installed (for its Offline Mode setting); the file
+  -- appears (by rename) only once both have finished
+  shellExecute("cmd.exe", string.format(
+    '/c (netstat -ano &amp; echo ::steam:: &amp; reg query HKCU\\Software\\Valve\\Steam /v SteamPath) &gt; "%s" 2&gt;nul &amp; move /y "%s" "%s" &gt; nul',
+    tmp, tmp, out), nil, 0)
+  P.check = {out = out, tmp = tmp, t0 = getTickCount(), pid = getOpenedProcessID()}
+end
+
+function P.cancelCheck()
+  if P.check then os.remove(P.check.out); os.remove(P.check.tmp); P.check = nil end
+end
+
+function P.pollCheck()                           -- a finished check's result; nil while it runs (or if it was void)
+  local c = P.check
+  if not c then return nil end
+  local f = io.open(c.out, "r")
+  local text
+  if f then
+    text = f:read("a"); f:close(); os.remove(c.out)
+  elseif getTickCount() - c.t0 &lt; P.NETSTAT_MS then
+    return nil
+  end
+  P.check = nil
+  if c.pid ~= getOpenedProcessID() then return nil end      -- a check of a process we have left
+  return P.parseCheck(text, c.pid)
+end
+
+function P.parseLoginUsers(text)                 -- WantsOfflineMode of the most recent Steam account (else the first)
+  local first = nil
+  for body in text:gmatch('"%d%d%d%d%d%d%d%d%d%d+"%s*(%b{})') do
+    local v = body:match('"WantsOfflineMode"%s+"(%d)"')
+    local val = nil
+    if v then val = (v == "1") end
+    if first == nil then first = val end
+    if body:match('"MostRecent"%s+"1"') then return val end
+  end
+  return first
+end
+
+function P.steamOfflineSetting(path)             -- true / false / nil (not found)
+  local f = io.open(path:gsub("/", "\\") .. "\\config\\loginusers.vdf", "r")
+  if not f then return nil end
+  local text = f:read("a"); f:close()
+  return P.parseLoginUsers(text)
+end
+
+function P.parseCheck(text, pid)                 -- {conns = {...} (nil = no answer), steam = true / false / nil}
+  if not text then return {} end
+  local net, reg = text:match("^(.-)::steam::(.*)$")
+  net = net or text
+  local conns, tcpLines = {}, 0
+  for line in net:gmatch("[^\r\n]+") do          -- TCP  local  remote  state  pid (the state may be translated)
+    local remote, owner = line:match("^%s*TCP%s+%S+%s+(%S+)%s+%S+%s+(%d+)%s*$")
+    if remote then
+      tcpLines = tcpLines + 1
+      if tonumber(owner) == pid then
+        local host = remote:match("^%[(.*)%]:%d+$") or remote:match("^(.*):%d+$") or remote
+        if not (host:match("^127%.") or host == "0.0.0.0" or host == "::" or host == "::1" or host == "*") then
+          conns[#conns + 1] = remote
+        end
+      end
+    end
+  end
+  local res = {conns = tcpLines &gt; 0 and conns or nil}  -- no TCP line at all = netstat did not really answer
+  local path = reg and reg:match("SteamPath%s+REG_%w+%s+([^\r\n]+)")
+  if path then
+    path = path:gsub("%s+$", "")
+    res.steamPath = path
+    res.steam = P.steamOfflineSetting(path)
+  end
+  return res
+end
+
+function P.verdict(res)                          -- ok (true / false / nil = unknown), why, unknown kind
+  if res.conns == nil then return nil, "the network check gave no answer", "net" end
+  if #res.conns &gt; 0 then
+    return false, string.format("the game has %d network connection(s) outside this PC, e.g. %s", #res.conns, res.conns[1])
+  end
+  if res.steam == false then return false, "Steam is not in Offline Mode" end
+  if res.steam == nil then return nil, "Steam's Offline Mode setting was not found", "steam" end
+  return true, "offline"
+end
+
+P.QUESTION = {
+  net = "Could not look at the game's network connections (the check gave no answer).",
+  steam = "Could not read Steam's Offline Mode setting (Steam\\config\\loginusers.vdf).",
+}
+
+function P.applyCheck(res, interactive)          -- interactive = the first check when the table is ticked
+  local ok, why, unknown = P.verdict(res)
+  local was = P.gate.ok
+  if ok == nil then
+    if P.accepted[unknown] then
+      ok, why = true, "offline (" .. why .. "; carrying on as you chose)"
+    elseif interactive then
+      if messageDialog("DS2 Practice Table", P.QUESTION[unknown] .. "\n\nThis table is for offline play only: Steam in "
+          .. "Offline Mode. Carry on if that is how you play?", mtWarning, mbYes, mbNo) == mrYes then
+        P.accepted[unknown] = true
+        ok, why = true, "offline (" .. why .. "; carrying on as you chose)"
+      else
+        ok, why = false, "cancelled (" .. why .. ")"
+      end
+    elseif unknown == "net" and was and (P.misses or 0) &lt; 2 then
+      P.misses = (P.misses or 0) + 1                    -- a slow netstat now and then: keep the last good result
+      P.log("offline re-check gave no answer (" .. P.misses .. " in a row): keeping the last result")
+      P.gate.at = getTickCount()
+      return true, P.gate.why
+    else
+      ok = false
+    end
+  end
+  P.misses = 0
+  P.gate = {ok = ok, why = why, at = getTickCount(), time = os.date("%H:%M:%S")}
+  if ok and not was then P.log("offline check passed, changes allowed: " .. why) end
+  if was and not ok then P.lockdown(why) end
+  return ok, why
+end
+
+function P.lockdown(why)                         -- a re-check failed: undo everything, switch the table off
+  P.log("offline check failed (" .. why .. "): undoing every change, switching the table off")
+  P.releaseAll()
+  P.stopReason = "not offline: " .. why
+  local m = P.memrec
+  if m then
+    createTimer(100, function()
+      m.Active = false
+      showMessage("DS2 Practice Table switched itself off: " .. why .. ".\n\nEvery change it made was undone. Play "
+        .. "offline (Steam in Offline Mode), then tick it again.")
+    end)
+  end
+end
+
+-- ------------------------------------------------------------------------------------------------- writes and log
+function P.canWrite()
+  if P.pid == nil or P.pid ~= getOpenedProcessID() then return false end
+  return P.undoing or (P.on and P.gate.ok)
+end
+
+local function readAs(isFloat, a)
+  if isFloat then return readFloat(a) end
+  return readInteger(a, true)
+end
+
+-- the one way entries change the game: refused unless the offline rule holds (undo is allowed while switching off);
+-- unchanged values are not written; every write is logged with the old value
+function P.write(kind, addr, value, label)
+  if not P.canWrite() then return nil, "no changes while not offline (" .. tostring(P.gate.why) .. ")" end
+  if not addr then return nil, label .. ": no address" end
+  local isFloat = kind == "f32"
+  local old = readAs(isFloat, addr)
+  if old == nil then return nil, label .. ": can't read " .. hex(addr) end
+  if old == value then return true end
+  if isFloat then writeFloat(addr, value) else writeInteger(addr, value) end
+  local now = readAs(isFloat, addr)
+  local same = now ~= nil and (now == value or (isFloat and math.abs(now - value) &lt;= 1e-4 * math.max(1, math.abs(value))))
+  P.log(string.format("%s: %s %s -&gt; %s%s", label, hex(addr), tostring(old), tostring(value),
+    same and "" or (" (FAILED: reads " .. tostring(now) .. ")")))
+  if not same then return nil, label .. ": the write did not take" end
+  return true
+end
+
+function P.readFloats(a, n)                     -- n floats from a, or nil if any can't be read
+  local t = {}
+  for i = 0, n - 1 do
+    local v = P.f32(a + 4 * i)
+    if v == nil then return nil end
+    t[#t + 1] = v
+  end
+  return t
+end
+
+-- several floats in a row (a position, a facing); one log line, or none when quiet (the caller logs a summary).
+-- live = values the game itself keeps changing (physics position, velocity, facing): success = Cheat Engine's write
+-- succeeded, no read-back (live 10 Nov: the body moved between write and check, so good teleports "FAILED" and stopped
+-- half-way)
+function P.writeFloats(addr, vals, label, quiet, live)
+  if not P.canWrite() then return nil, "no changes while not offline (" .. tostring(P.gate.why) .. ")" end
+  local old = addr and P.readFloats(addr, #vals)
+  if not old then return nil, label .. ": can't read " .. hex(addr) end
+  local wrote = true
+  for i, v in ipairs(vals) do
+    if writeFloat(addr + 4 * (i - 1), v) == false then wrote = false end
+  end
+  local same = wrote
+  if same and not live then
+    local now = P.readFloats(addr, #vals)
+    same = now ~= nil
+    for i, v in ipairs(vals) do
+      if same and math.abs(now[i] - v) &gt; 1e-3 * math.max(1, math.abs(v)) then same = false end
+    end
+  end
+  if not quiet or not same then
+    local function list(t) local s = {} for i = 1, #t do s[i] = string.format("%.3f", t[i]) end return table.concat(s, ", ") end
+    P.log(string.format("%s: %s (%s) -&gt; (%s)%s", label, hex(addr), list(old), list(vals), same and "" or " FAILED"))
+  end
+  if not same then return nil, label .. ": the write did not take" end
+  return true
+end
+
+function P.dirExists(dir)
+  local probe = dir .. "\\.ds2pt-probe"
+  local f = io.open(probe, "w")
+  if not f then return false end
+  f:close(); os.remove(probe)
+  return true
+end
+
+function P.dataDir()                             -- Documents\DS2 Practice Table (made on first use)
+  if P.dir then return P.dir end
+  local docs = (getUserDocumentsPath and getUserDocumentsPath()) or os.getenv("USERPROFILE") or getCheatEngineDir()
+  docs = docs:gsub("[\\/]+$", "")
+  local dir = docs .. "\\DS2 Practice Table"
+  if not P.dirExists(dir) then
+    shellExecute("cmd.exe", string.format('/c mkdir "%s"', dir), nil, 0)
+    local t0 = getTickCount()
+    while not P.dirExists(dir) and getTickCount() - t0 &lt; 3000 do sleep(50) end
+  end
+  if not P.dirExists(dir) then dir = docs end
+  P.dir = dir
+  return dir
+end
+
+function P.log(text)
+  local line = os.date("%Y-%m-%d %H:%M:%S  ") .. text
+  P.recent[#P.recent + 1] = line
+  if #P.recent &gt; 50 then table.remove(P.recent, 1) end
+  local ok, f = pcall(io.open, P.dataDir() .. "\\log-" .. os.date("%Y-%m-%d") .. ".txt", "a")
+  if ok and f then f:write(line, "\n"); f:close() end
+end
+
+-- -------------------------------------------------------------------------------------- entries (features) and timer
+function P.register(name, f) P.features[name] = f end
+
+function P.undo(name, fn)
+  P.undoing = true
+  local ok, e = pcall(fn)
+  P.undoing = false
+  if not ok then P.log(name .. ": undo failed: " .. tostring(e)) end
+end
+
+function P.unregister(name)
+  local f = P.features[name]
+  P.features[name] = nil
+  if f and f.release then P.undo(name, f.release) end
+end
+
+function P.releaseAll()
+  for name, f in pairs(P.features) do
+    if f.release then P.undo(name, f.release) end
+  end
+end
+
+function P.forEach(event, ...)
+  for name, f in pairs(P.features) do
+    if f[event] and not (event == "tick" and P.broken[name]) then
+      P.step, P.stepFeature = name .. " (" .. event .. ")", name
+      local ok, e = pcall(f[event], ...)
+      if not ok then P.log(name .. " (" .. event .. "): " .. tostring(e)) end
+    end
+  end
+  P.stepFeature = nil
+end
+
+function P.describe()
+  if not P.memrec then return end
+  local gate = "NO CHANGES: " .. tostring(P.gate.why)
+  if P.gate.ok then gate = tostring(P.gate.why) .. ", checked " .. tostring(P.gate.time) end
+  local text = string.format("DS2 Practice Table: ON | %s | %s", P.STATE_TEXT[P.state] or "?", gate)
+  if text ~= P.lastDesc then P.memrec.Description = text; P.lastDesc = text end
+end
+
+function P.tickBody()
+  P.step = "game state"
+  local st, pc, gmi = P.status()
+  P.gmi = gmi
+  if st ~= P.state or pc ~= P.player then
+    local before = P.state
+    P.state, P.player = st, pc
+    if before == "ingame" or st == "ingame" then P.forEach("load", st, pc) end   -- the last load's objects are gone
+  end
+  if P.base then
+    P.step = "offline check"
+    local res = P.pollCheck()
+    if res then
+      P.applyCheck(res, false)
+    elseif not P.check and (not P.gate.at or getTickCount() - P.gate.at &gt;= P.RECHECK_MS) then
+      P.startCheck()
+    end
+  end
+  if P.on and P.gate.ok and st == "ingame" then P.forEach("tick", pc, gmi) end
+  P.step = "description"
+  P.describe()
+  P.step = "idle"
+end
+
+-- an error inside Cheat Engine itself (e.g. "Access violation" in the Lua Engine window) can skip the rest of a timer
+-- run, past pcall: the next run notices, logs the last step reached, and after 3 such stops in one feature switches
+-- that feature's timer work off for this session instead of freezing the whole table
+function P.recoverStuck()
+  local step, feat = tostring(P.step), P.stepFeature
+  P.stuck = P.stuck or {}
+  P.stuck[step] = (P.stuck[step] or 0) + 1
+  P.log(string.format("the timer's last run stopped part-way (a Cheat Engine error; last step: %s; %d time(s))",
+    step, P.stuck[step]))
+  if feat and P.stuck[step] &gt;= 3 and not P.broken[feat] then
+    P.broken[feat] = true
+    P.log("switched off for this session after repeated errors: " .. feat)
+    if P.say then P.say("switched off after repeated errors: " .. feat .. " (see the log)", true) end
+  end
+  P.busy, P.stepFeature = false, nil
+end
+
+function P.tick()
+  if not P.on then return end
+  if P.busy then
+    if getTickCount() - (P.busyAt or 0) &lt; 2000 then return end
+    P.recoverStuck()
+  end
+  P.busy, P.busyAt = true, getTickCount()
+  local ok, e = pcall(P.tickBody)
+  P.busy = false
+  if not ok then
+    P.tickErrors = (P.tickErrors or 0) + 1
+    if P.tickErrors &lt;= 5 then P.log("timer error (" .. tostring(P.step) .. "): " .. tostring(e)) end
+  end
+end
+
+function P.start(memrec)                         -- the "DS2 Practice Table" entry ticked
+  P.memrec, P.lastDesc = memrec, nil
+  local st = P.status()
+  if st == "nogame" or st == "version" then return nil, P.STATE_TEXT[st] end
+  P.cancelCheck()
+  P.startCheck()                                 -- the first check waits for its answer (later ones run in the background)
+  local res
+  while P.check do
+    sleep(100)
+    res = P.pollCheck()
+  end
+  if not res then return nil, "the game changed during the offline check" end
+  P.gate.ok = false
+  local ok, why = P.applyCheck(res, true)
+  if not ok then return nil, why end
+  P.on, P.stopReason, P.tickErrors, P.busy, P.broken, P.stuck = true, nil, 0, false, {}, {}
+  if P.timer then P.timer.destroy() end
+  P.timer = createTimer(nil, false)
+  P.timer.Interval = P.TICK_MS
+  P.timer.OnTimer = function() P.tick() end
+  P.timer.Enabled = true
+  P.log(string.format("table on (version %s, pid %d): %s; %s", P.VERSION, P.pid, P.STATE_TEXT[st], why))
+  P.tick()
+  return true
+end
+
+function P.stop()                                -- the entry unticked (by you, or by a failed re-check)
+  P.releaseAll()
+  if P.timer then P.timer.destroy(); P.timer = nil end
+  P.cancelCheck()
+  if P.on then P.log("table off" .. (P.stopReason and (" (" .. P.stopReason .. ")") or "")) end
+  P.on = false
+end
+
+-- one-shot entries: run fn, show the result in the entry's description and the Messages row (spoken if that is on),
+-- untick the entry again
+function P.action(memrec, label, fn, spoken)
+  local ok, res, why = pcall(fn)
+  local text
+  if not ok then text = "error: " .. tostring(res)
+  elseif res then text = tostring(res)
+  else text = "not done: " .. tostring(why) end
+  memrec.Description = string.format("%s  [%s %s]", label, os.date("%H:%M:%S"), text)
+  if P.say then P.say((ok and res and spoken) or text, not (ok and res)) end
+  if not ok then P.log(label .. ": " .. text) end
+  createTimer(100, function() memrec.Active = false end)
+  return ok and res
+end
+
+-- ================================================================================ DS2 Practice Table: diagnostics
+-- Source: table\diagnostics.lua (part of the core). Read-only: a text file of what the table finds in the running
+-- game, for checking the addresses that come from the community table (lock-on target, the AI chain, attack ids)
+-- and the repeat-attack hook site. Best written in game, locked on to an enemy that has attacked a few times.
+
+local P = DS2PT
+
+function P.diagnostics()
+  local L = {}
+  local function add(fmt, ...) L[#L + 1] = string.format(fmt, ...) end
+  local function C(a)
+    if not a then return "null" end
+    return P.hex(a) .. " [" .. (P.className(a) or "-") .. "]"
+  end
+  local function n(v, fmt)
+    if v == nil then return "?" end
+    return string.format(fmt or "%s", v)
+  end
+  local function section(title, fn)
+    add("")
+    add("== %s", title)
+    local ok, e = pcall(fn)
+    if not ok then add("  (error: %s)", tostring(e)) end
+  end
+
+  add("DS2 Practice Table diagnostics, %s; table %s; Cheat Engine %s", os.date("%Y-%m-%d %H:%M:%S"), P.VERSION,
+      tostring(getCEVersion and getCEVersion()))
+  local st, pc, gmi = P.status()
+  add("state: %s", P.STATE_TEXT[st] or tostring(st))
+  if not P.base then return table.concat(L, "\n") .. "\n" end
+  add("pid %d, %s base %s, image size %s; offline check: %s (%s)", P.pid, P.EXE, P.hex(P.base),
+      P.hex(getModuleSize(P.EXE)), P.gate.ok and "passed" or "NOT passed", tostring(P.gate.why))
+
+  section("classes", function()
+    local ok, why = P.checkVtables()
+    for _, name in ipairs({"GameManagerImp", "PlayerCtrl", "CharacterCtrl", "ChrAi"}) do
+      add("  vtable %-15s exe+%s -&gt; %s", name, P.hex(P.RVA.vt[name]), tostring(P.classOfVtable(P.base + P.RVA.vt[name])))
+    end
+    add("  check: %s", why)
+  end)
+
+  section("game manager and player", function()
+    add("  GameManagerImp static exe+%s -&gt; %s", P.hex(P.RVA.gmi), C(P.ptr(P.base + P.RVA.gmi)))
+    add("  PlayerCtrl (GameManagerImp +D0) -&gt; %s", C(gmi and P.ptr(gmi + P.OFF.player)))
+    if not pc then add("  (not in game: no player)"); return end
+    add("  player HP %s, min %s, max %s, cap %s", n(P.i32(pc + P.OFF.hp)), n(P.i32(pc + P.OFF.minHp)),
+        n(P.i32(pc + P.OFF.maxHp)), n(P.i32(pc + P.OFF.capHp)))
+    add("  position (+90) %s, %s, %s", n(P.f32(pc + 0x90), "%.2f"), n(P.f32(pc + 0x94), "%.2f"), n(P.f32(pc + 0x98), "%.2f"))
+    local body = P.chain(pc, 0x100, 0x320, 0x20)
+    add("  body [[[PlayerCtrl +100] +320] +20] -&gt; %s; position (+1A0) %s, %s, %s", C(body),
+        n(body and P.f32(body + 0x1A0), "%.2f"), n(body and P.f32(body + 0x1A4), "%.2f"), n(body and P.f32(body + 0x1A8), "%.2f"))
+    local morph = P.chain(pc, 0xF8, 0xF0)
+    local q = {}
+    for i = 0, 3 do q[#q + 1] = n(morph and P.f32(morph + 0x30 + 4 * i), "%.3f") end
+    add("  morpheme [[PlayerCtrl +F8] +F0] -&gt; %s; facing quaternion (+30) %s", C(morph), table.concat(q, ", "))
+    add("  map id %s", n(P.mapId(gmi), "%08X"))
+    local ai = P.chain(pc, P.OFF.operator, 0x18, 0x20)
+    add("  player +E8 -&gt; +18 -&gt; +20: %s", C(ai))
+  end)
+
+  section("lock-on target (lock on to an enemy before writing this file)", function()
+    add("  route A: GameManagerImp +20 -&gt; +28 -&gt; +B0 -&gt; +18 -&gt; +C0")
+    local a = gmi
+    for _, o in ipairs({0x20, 0x28, 0xB0, 0x18, 0xC0}) do
+      a = a and P.ptr(a + o)
+      add("    +%X: %s", o, C(a))
+    end
+    local t, route = P.lockOn(gmi, pc)
+    add("  lock-on target now: %s via %s", C(t), route or "none")
+    if t then
+      local ai = P.chrAi(t)
+      local net, a50, a54 = P.attackFields(ai)
+      add("  its ChrAi %s, request slot (+35C) %s, request flags (+350) %s, EnemyParam %s, HP %s / %s",
+          C(ai), n(ai and P.i32(ai + P.OFF.attack)), n(ai and readInteger(ai + 0x350), "%X"),
+          n(P.i32(t + P.OFF.param)), n(P.i32(t + P.OFF.hp)), n(P.i32(t + P.OFF.maxHp)))
+      add("  its animation object [ChrAi +40] %s: last attack (+50) %s, last attack 50-56 (+54, add 50) %s",
+          C(net), n(a50), n(a54))
+    end
+  end)
+
+  section("characters (vtable search of the player's memory block)", function()
+    local t0 = getTickCount()
+    local list, why = P.characters(pc)
+    if not list then add("  not searched: %s", tostring(why)); return end
+    add("  %d found in %s..%s (%d ms)", #list, P.hex(P.alloc.lo), P.hex(P.alloc.hi), getTickCount() - t0)
+    local dist = {}
+    for _, c in ipairs(list) do dist[c] = P.distance(c, pc) end
+    table.sort(list, function(x, y) return dist[x] &lt; dist[y] end)
+    for i = 1, math.min(25, #list) do
+      local c = list[i]
+      local op = P.ptr(c + P.OFF.operator)
+      local o18 = op and P.ptr(op + 0x18)
+      local ai = o18 and P.ptr(o18 + 0x20)
+      local attack = "-"
+      if ai and P.className(ai) == "ChrAi" then
+        local _, a50, a54 = P.attackFields(ai)
+        attack = string.format("+50 %s / +54 %s", n(a50), n(a54))
+      end
+      add("  %s EnemyParam %s HP %s/%s min %s dist %s | +E8 %s -&gt; +18 %s -&gt; +20 %s last attack %s", C(c),
+          n(P.i32(c + P.OFF.param)), n(P.i32(c + P.OFF.hp)), n(P.i32(c + P.OFF.maxHp)), n(P.i32(c + P.OFF.minHp)),
+          dist[c] == math.huge and "?" or string.format("%.1f", dist[c]), C(op), C(o18), C(ai), attack)
+    end
+  end)
+
+  section("repeat-attack hook site (nothing is patched yet; this only looks)", function()
+    local hits = P.scan(vtByteArray, P.HOOK_PATTERN, P.base + P.RVA.text, P.base + P.RVA.text + P.RVA.textSize, 1)
+    local at = {}
+    for _, h in ipairs(hits) do at[#at + 1] = "exe+" .. P.hex(h - P.base + P.HOOK_SITE_OFFSET) end
+    add("  pattern matches: %d (%s); expected 1 at exe+%s", #hits, table.concat(at, ", "), P.hex(P.RVA.hookSite))
+    local b = readBytes(P.base + P.RVA.hookSite, 9, true)
+    local bytes = {}
+    for i = 1, #(b or {}) do bytes[#bytes + 1] = string.format("%02X", b[i]) end
+    add("  bytes there now: %s (original %s)", table.concat(bytes, " "), P.HOOK_ORIGINAL)
+  end)
+
+  section("GameManagerImp members with a class (offset: object [class])", function()
+    for o = 0, 0x2400 - 8, 8 do
+      local p = gmi and P.ptr(gmi + o)
+      local c = p and P.className(p)
+      if c then add("  +%X: %s [%s]", o, P.hex(p), c) end
+    end
+  end)
+
+  section("PlayerCtrl members with a class", function()
+    for o = 0, 0x800 - 8, 8 do
+      local p = pc and P.ptr(pc + o)
+      local c = p and P.className(p)
+      if c then add("  +%X: %s [%s]", o, P.hex(p), c) end
+    end
+  end)
+
+  section("recent log lines", function()
+    for i = math.max(1, #P.recent - 20), #P.recent do add("  %s", P.recent[i]) end
+  end)
+  return table.concat(L, "\n") .. "\n"
+end
+
+function P.writeDiagnostics()
+  local text = P.diagnostics()
+  local path = P.dataDir() .. "\\diag-" .. os.date("%Y%m%d-%H%M%S") .. ".txt"
+  local f = io.open(path, "w")
+  if not f then return nil, "could not write " .. path end
+  f:write(text); f:close()
+  P.log("diagnostics written: " .. path)
+  showMessage("Diagnostics written to:\n" .. path)
+  return "written " .. path
+end
+
+-- ====================================================================================== DS2 Practice Table: features
+-- Source: table\features.lua (part of the core). Milestone M2: player, positions, target, all enemies, messages.
+-- Every change goes through DS2PT.write / DS2PT.writeFloats (offline rule + change log). Entries in the table call
+-- DS2PT.entryOn / DS2PT.entryOff with their key; the keys and what they do are in DS2PT.entries below.
+
+local P = DS2PT
+P.ID = {messages = 1, target = 40}
+P.NUDGE_STEP, P.NUDGE_UP = 1.0, 1.0            -- metres per nudge
+P.NUDGE_LIFT = 0.2                             -- a sideways nudge also lifts you this much (a rising floor can't swallow you)
+P.MOVES_KEPT, P.FALL_DROP, P.FALL_MS = 30, 5.0, 5000   -- undo depth; the fall catch: a drop over 5 m within 5 s of a move
+P.moves, P.fallGuard, P.catchFalls = {}, nil, true
+P.SCAN_MS, P.ENFORCE_MS, P.CONFIRM_MS = 5000, 500, 3000
+P.HISTORY = 12                                 -- attack ids kept per character
+P.SCAN_CLASSES = {"CharacterCtrl", "PlayerCtrl"}
+P.entries, P.on_ = {}, {}                      -- on_: key -&gt; memory record of each toggle that is on
+P.playerNoDeath, P.enemiesNoDeath, P.speech, P.flipForward, P.flipRight = false, false, false, false, false
+P.scanOff, P.scanDrops, P.msBusy, P.searchOn = false, 0, false, false
+
+-- ------------------------------------------------------------------------------------------------------- messages
+function P.rec(id)
+  local al = getAddressList()
+  return al and al.getMemoryRecordByID(id)
+end
+
+function P.say(text, bad)                      -- the Messages row, plus speech (if on) or a beep for "not done"
+  P.message = os.date("%H:%M:%S  ") .. text
+  local r = P.rec(P.ID.messages)
+  if r then r.Description = "Messages: " .. P.message end
+  if P.speech then pcall(speak, text, false)
+  elseif bad then pcall(beep) end
+end
+
+function P.refuse(memrec, label, why)          -- an entry that could not do its job: say why, untick it
+  memrec.Description = string.format("%s  [%s not done: %s]", label, os.date("%H:%M:%S"), tostring(why))
+  P.say("not done: " .. tostring(why), true)
+  createTimer(100, function() memrec.Active = false end)
+end
+
+function P.entryOn(memrec, key, label)
+  local e = P.entries[key]
+  if not e then return P.refuse(memrec, label, "unknown entry '" .. key .. "' (table and code from different builds?)") end
+  if e.kind == "action" then return P.action(memrec, label, e.run, e.spoken) end
+  local ok, done, why = pcall(e.on)
+  if ok and done then
+    P.on_[key] = memrec
+    memrec.Description = label .. "  [ON]"
+    P.say(e.name .. ": on")
+  else
+    P.refuse(memrec, label, ok and why or tostring(done))
+  end
+end
+
+function P.entryOff(memrec, key, label)
+  local e = P.entries[key]
+  if not e or e.kind ~= "toggle" or P.on_[key] ~= memrec then return end   -- one-shots and refused toggles: keep the text
+  P.on_[key] = nil
+  local ok, err = pcall(e.off)
+  if not ok then P.log(key .. " off: " .. tostring(err)) end
+  memrec.Description = label
+  P.say(e.name .. ": off")
+end
+
+function P.turnOff(key)                        -- switch a toggle entry off from code (Cheat Engine then runs its disable section)
+  local m = P.on_[key]
+  if m then m.Active = false end
+end
+
+local function needOffline()
+  if P.on and P.gate.ok then return true end
+  return nil, "no changes while not offline (" .. tostring(P.gate.why) .. ")"
+end
+
+function P.inGamePc()                          -- the player's PlayerCtrl and GameManagerImp, or nil and why
+  local st, pc, gmi = P.status()
+  if st ~= "ingame" then return nil, P.STATE_TEXT[st] or "not in game" end
+  return pc, gmi
+end
+
+function P.nameOf(c)
+  local id = P.i32(c + P.OFF.param)
+  local n = id and P.NAMES and P.NAMES[id]
+  if n then return string.format("%s (%d)", n, id) end
+  return "EnemyParam " .. tostring(id)
+end
+
+-- --------------------------------------------------------------------------------------------------------- player
+function P.applyPlayerFloor(pc)                -- the arena table's "can't die": the lowest HP the player can drop to = 1
+  if P.i32(pc + P.OFF.minHp) ~= 1 then P.write("i32", pc + P.OFF.minHp, 1, "player min HP (can't die)") end
+end
+
+P.register("playerNoDeath", {
+  tick = function(pc) if P.playerNoDeath then P.applyPlayerFloor(pc) end end,
+  release = function()
+    if not P.playerNoDeath then return end
+    P.playerNoDeath = false
+    local pc = P.player
+    if pc and P.i32(pc + P.OFF.minHp) == 1 then P.write("i32", pc + P.OFF.minHp, P.NORMAL_MIN_HP, "player min HP back") end
+  end,
+})
+
+P.entries.playerNoDeath = {kind = "toggle", name = "player can't die",
+  on = function()
+    local ok, why = needOffline(); if not ok then return nil, why end
+    P.playerNoDeath = true
+    local pc = P.inGamePc()
+    if pc then P.applyPlayerFloor(pc) end
+    return true
+  end,
+  off = function()
+    P.playerNoDeath = false
+    local pc = P.inGamePc()
+    if pc and P.i32(pc + P.OFF.minHp) == 1 then
+      P.undo("player can't die", function() P.write("i32", pc + P.OFF.minHp, P.NORMAL_MIN_HP, "player min HP back") end)
+    end
+  end}
+
+local function playerHp(value, label)
+  local pc, why = P.inGamePc(); if not pc then return nil, why end
+  local hp = value == "full" and P.i32(pc + P.OFF.capHp) or value
+  local ok, err = P.write("i32", pc + P.OFF.hp, hp, label)
+  if not ok then return nil, err end
+  return "player HP " .. hp
+end
+
+P.entries.playerFullHp = {kind = "action", run = function() return playerHp("full", "player full HP") end}
+P.entries.playerOneHp = {kind = "action", run = function() return playerHp(1, "player 1 HP") end}
+P.entries.playerDie = {kind = "action", run = function()
+  local pc, why = P.inGamePc(); if not pc then return nil, why end
+  local ok, err = needOffline(); if not ok then return nil, err end
+  P.turnOff("playerNoDeath")
+  if (P.i32(pc + P.OFF.minHp) or 0) &gt; 0 then P.write("i32", pc + P.OFF.minHp, P.NORMAL_MIN_HP, "player min HP (die)") end
+  ok, err = P.write("i32", pc + P.OFF.hp, 0, "player die")
+  if not ok then return nil, err end
+  return "player HP 0"
+end}
+
+-- ------------------------------------------------------------------------------------------------------ positions
+-- the player's physics body (hkpRigidBody [[[PlayerCtrl + 100] + 320] + 20]: position +1A0, copies +1B0 / +1C0,
+-- velocity +230) and facing (MorphemeChrCtrl [[PlayerCtrl + F8] + F0]: quaternion +30, copy +50); Boss Arena, live
+function P.playerBody(pc)
+  local b = P.chain(pc, 0x100, 0x320, 0x20)
+  if b and P.className(b) == "hkpRigidBody" then return b end
+  return nil
+end
+
+function P.playerMorph(pc)
+  local m = P.chain(pc, 0xF8, 0xF0)
+  if m and P.className(m) == "MorphemeChrCtrl" then return m end
+  return nil
+end
+
+function P.pose(pc)
+  local body, morph = P.playerBody(pc), P.playerMorph(pc)
+  if not body then return nil, "the player's body was not found" end
+  if not morph then return nil, "the player's facing was not found" end
+  local pos, face = P.readFloats(body + 0x1A0, 3), P.readFloats(morph + 0x30, 4)
+  if not pos or not face then return nil, "can't read the player's position" end
+  return {pos = pos, face = face}
+end
+
+-- kick (default true): the Boss Arena's downward kick (0, -2, 0), which makes the map at a far spot draw at once
+-- (A7); nudges, undo and the fall catch pass false and get velocity 0 instead (11 Nov, the app: six quick nudges,
+-- each with the kick, sank the author half a metre and through the floor). remember (default true): keep where the player
+-- stood before, for Undo last move and the fall catch.
+function P.teleport(pc, pos, face, why, kick, remember)
+  local body, morph = P.playerBody(pc), P.playerMorph(pc)
+  if not body or not morph then return nil, "the player's body was not found" end
+  local before = remember ~= false and P.pose(pc) or nil
+  for _, o in ipairs({0x1A0, 0x1B0, 0x1C0}) do
+    local ok, err = P.writeFloats(body + o, pos, why .. ": position", true, true)
+    if not ok then return nil, err end
+  end
+  if kick == false then P.writeFloats(body + 0x230, {0, 0, 0}, why .. ": velocity 0", true, true)
+  else P.writeFloats(body + 0x230, {0, -2, 0}, why .. ": velocity kick", true, true) end
+  if face then
+    P.writeFloats(morph + 0x30, face, why .. ": facing", true, true)
+    P.writeFloats(morph + 0x50, face, why .. ": facing", true, true)
+  end
+  if before then
+    P.moves[#P.moves + 1] = {pos = before.pos, face = before.face, why = why}
+    if #P.moves &gt; P.MOVES_KEPT then table.remove(P.moves, 1) end
+    P.fallGuard = P.catchFalls and {before = before.pos, face = before.face, y = pos[2], t = getTickCount()} or nil
+  end
+  P.log(string.format("%s: player to %.2f, %.2f, %.2f%s", why, pos[1], pos[2], pos[3], face and " (with facing)" or ""))
+  return true
+end
+
+-- Undo last move: back to where the player stood before the last nudge, restore or named spot (up to 30 back)
+function P.undoMove()
+  local pc, why = P.inGamePc(); if not pc then return nil, why end
+  local ok, err = needOffline(); if not ok then return nil, err end
+  local m = table.remove(P.moves)
+  if not m then return nil, "nothing to undo (moves are forgotten at a loading screen)" end
+  P.fallGuard = nil
+  ok, why = P.teleport(pc, m.pos, m.face, "undo move", false, false)
+  if not ok then P.moves[#P.moves + 1] = m; return nil, why end
+  return string.format("undo: back to before %s (%d more to undo)", m.why, #P.moves)
+end
+
+-- the fall catch: within 5 s of a move, a drop of more than 5 m below where the move put the player = fell through
+-- the map, so put them back where they stood before the move (that move is then undone)
+function P.checkFall(pc)
+  local g = P.fallGuard
+  if not g then return end
+  if getTickCount() - g.t &gt; P.FALL_MS then P.fallGuard = nil; return end
+  local p = P.pose(pc)
+  if not p or p.pos[2] &gt;= g.y - P.FALL_DROP then return end
+  P.fallGuard = nil
+  if P.teleport(pc, g.before, g.face, "fall catch", false, false) then
+    table.remove(P.moves)
+    P.say(string.format("fell through the map after a move (y %.1f, the move put you at %.1f): put back where you "
+      .. "stood before it", p.pos[2], g.y), true)
+  end
+end
+
+P.register("moves", {
+  tick = function(pc) P.checkFall(pc) end,
+  load = function() P.moves, P.fallGuard = {}, nil end,    -- the places belong to the map before the loading screen
+})
+
+function P.posFile() return P.dataDir() .. "\\positions.txt" end
+
+function P.loadPositions()                     -- {slot = {name -&gt; spot}, spot = {name -&gt; spot}}, from positions.txt
+  if P.positions then return P.positions end
+  local t = {slot = {}, spot = {}}
+  local f = io.open(P.posFile(), "r")
+  if f then
+    for line in f:lines() do
+      local v = {}
+      for field in (line .. "\t"):gmatch("([^\t]*)\t") do v[#v + 1] = field end
+      local n = {}
+      for i = 4, 10 do n[#n + 1] = tonumber(v[i] or "") end
+      if #v &gt;= 10 and t[v[1]] and #n == 7 then
+        t[v[1]][v[2]] = {map = tonumber(v[3], 16), pos = {n[1], n[2], n[3]}, face = {n[4], n[5], n[6], n[7]}, saved = v[11] or ""}
+      end
+    end
+    f:close()
+  end
+  P.positions = t
+  return t
+end
+
+function P.savePositions()
+  local t, lines = P.loadPositions(), {}
+  for _, kind in ipairs({"slot", "spot"}) do
+    local names = {}
+    for name in pairs(t[kind]) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do
+      local s = t[kind][name]
+      lines[#lines + 1] = string.format("%s\t%s\t%s\t%.4f\t%.4f\t%.4f\t%.5f\t%.5f\t%.5f\t%.5f\t%s", kind, name,
+        s.map and string.format("%08X", s.map) or "", s.pos[1], s.pos[2], s.pos[3], s.face[1], s.face[2], s.face[3],
+        s.face[4], s.saved or "")
+    end
+  end
+  local f = io.open(P.posFile(), "w")
+  if not f then return nil, "could not write " .. P.posFile() end
+  f:write(table.concat(lines, "\n"), "\n"); f:close()
+  return true
+end
+
+function P.savePose(kind, name, label)
+  local pc, gmi = P.inGamePc(); if not pc then return nil, gmi end
+  local p, why = P.pose(pc); if not p then return nil, why end
+  P.loadPositions()[kind][name] = {map = P.mapId(gmi), pos = p.pos, face = p.face, saved = os.date("%Y-%m-%d %H:%M")}
+  local ok, err = P.savePositions(); if not ok then return nil, err end
+  P.log(string.format("%s saved: %.2f, %.2f, %.2f", label, p.pos[1], p.pos[2], p.pos[3]))
+  return string.format("%s saved (%.1f, %.1f, %.1f)", label, p.pos[1], p.pos[2], p.pos[3])
+end
+
+-- ask = true: the other-map question is a dialog (named spots, chosen in Cheat Engine's window); false: press the
+-- hotkey again within 3 s (the game is in front, a dialog would not be seen)
+function P.loadPose(kind, name, label, ask)
+  local pc, gmi = P.inGamePc(); if not pc then return nil, gmi end
+  local sp = P.loadPositions()[kind][name]
+  if not sp then return nil, label .. ": nothing saved yet" end
+  local map = P.mapId(gmi)
+  if sp.map and map and sp.map ~= map then
+    if ask then
+      if messageDialog("DS2 Practice Table", label .. " was saved in another map. Go there anyway? (You may fall "
+          .. "or land inside the scenery.)", mtWarning, mbYes, mbNo) ~= mrYes then return nil, "cancelled" end
+    else
+      local key = kind .. "/" .. name
+      if not (P.confirm == key and getTickCount() - P.confirmT &lt; P.CONFIRM_MS) then
+        P.confirm, P.confirmT = key, getTickCount()
+        return nil, label .. " was saved in another map: press again within 3 s to go anyway"
+      end
+    end
+  end
+  P.confirm = nil
+  local ok, why = needOffline(); if not ok then return nil, why end
+  ok, why = P.teleport(pc, sp.pos, sp.face, "restore " .. label)
+  if not ok then return nil, why end
+  return label .. " restored"
+end
+
+local NUDGE = {forward = {1, 0, 0}, back = {-1, 0, 0}, left = {0, -1, 0}, right = {0, 1, 0}, up = {0, 0, 1}, down = {0, 0, -1}}
+
+function P.nudge(dir)
+  local pc, why = P.inGamePc(); if not pc then return nil, why end
+  local ok, err = needOffline(); if not ok then return nil, err end
+  local p; p, why = P.pose(pc); if not p then return nil, why end
+  local fwd, right, up = table.unpack(NUDGE[dir])
+  local th = 2 * math.atan(p.face[2], p.face[4])           -- yaw from the facing quaternion (x, y, z, w)
+  local fx, fz, rx, rz = math.sin(th), math.cos(th), math.cos(th), -math.sin(th)
+  if P.flipForward then fx, fz = -fx, -fz end
+  if P.flipRight then rx, rz = -rx, -rz end
+  local s = P.NUDGE_STEP
+  local lift = up == 0 and P.NUDGE_LIFT or 0               -- sideways: a little up too, so a rising floor can't swallow you
+  local np = {p.pos[1] + s * (fwd * fx + right * rx), p.pos[2] + P.NUDGE_UP * up + lift, p.pos[3] + s * (fwd * fz + right * rz)}
+  ok, why = P.teleport(pc, np, nil, "nudge " .. dir, false)          -- no kick (it sank the author through the floor, 11 Nov)
+  if not ok then return nil, why end
+  return "nudged " .. dir
+end
+
+for i = 1, 3 do
+  P.entries["save" .. i] = {kind = "action", run = function() return P.savePose("slot", tostring(i), "position " .. i) end}
+  P.entries["load" .. i] = {kind = "action", run = function() return P.loadPose("slot", tostring(i), "position " .. i, false) end}
+end
+for dir in pairs(NUDGE) do
+  P.entries["nudge_" .. dir] = {kind = "action", run = function() return P.nudge(dir) end}
+end
+P.entries.undoMove = {kind = "action", run = function() return P.undoMove() end}
+
+local function spotList()
+  local t, names = P.loadPositions().spot, {}
+  for name in pairs(t) do names[#names + 1] = name end
+  table.sort(names)
+  return names, t
+end
+
+local function pickSpot(caption)               -- a name from Cheat Engine's selection list, or nil and why
+  local names, t = spotList()
+  if #names == 0 then return nil, "no named spots yet (Save a named spot first)" end
+  local sl = createStringlist()
+  for _, n in ipairs(names) do sl.add(string.format("%s   (saved %s)", n, t[n].saved or "?")) end
+  local i = showSelectionList("DS2 Practice Table", caption, sl)
+  sl.destroy()
+  if not i or i &lt; 0 or i &gt;= #names then return nil, "cancelled" end
+  return names[i + 1]
+end
+
+P.entries.saveSpot = {kind = "action", run = function()
+  local pc, why = P.inGamePc(); if not pc then return nil, why end
+  local name = inputQuery("DS2 Practice Table", "Name for this spot:", "spot " .. os.date("%H.%M.%S"))
+  if not name then return nil, "cancelled" end
+  name = name:gsub("[%c\t]", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  if name == "" then return nil, "no name given" end
+  return P.savePose("spot", name, "spot '" .. name .. "'")
+end}
+P.entries.goSpot = {kind = "action", run = function()
+  local name, why = pickSpot("Go to which spot?"); if not name then return nil, why end
+  return P.loadPose("spot", name, "spot '" .. name .. "'", true)
+end}
+P.entries.deleteSpot = {kind = "action", run = function()
+  local name, why = pickSpot("Delete which spot?"); if not name then return nil, why end
+  if messageDialog("DS2 Practice Table", "Delete the spot '" .. name .. "'?", mtConfirmation, mbYes, mbNo) ~= mrYes then
+    return nil, "cancelled"
+  end
+  P.loadPositions().spot[name] = nil
+  local ok, err = P.savePositions(); if not ok then return nil, err end
+  return "spot '" .. name .. "' deleted"
+end}
+P.entries.flipForward = {kind = "toggle", name = "nudge: forward / back flipped",
+  on = function() P.flipForward = true; return true end, off = function() P.flipForward = false end}
+P.entries.flipRight = {kind = "toggle", name = "nudge: left / right flipped",
+  on = function() P.flipRight = true; return true end, off = function() P.flipRight = false end}
+P.entries.noFallCatch = {kind = "toggle", name = "fall catch off",
+  on = function() P.catchFalls, P.fallGuard = false, nil; return true end, off = function() P.catchFalls = true end}
+P.entries.speech = {kind = "toggle", name = "spoken feedback",
+  on = function() P.speech = true; return true end, off = function() P.speech = false end}
+
+-- ------------------------------------------------------------------------------------- characters (tracked per load)
+-- min-HP rules (as the app): can't die = the lowest HP a character can drop to set to 1, freeze HP = set to the HP it
+-- has; the old floor is kept per character and put back when no rule wants it any more
+function P.resetLoad()                         -- a new load or process: every character object is gone (nothing written)
+  P.chars, P.charSet = {}, {}
+  P.hp, P.ai, P.seen, P.history = {}, {}, {}, {}
+  P.lastHit, P.lastHitT, P.lastLock, P.lastLockT, P.target, P.targetSource = nil, 0, nil, 0, nil, ""
+  P.mh = {orig = {}, frozen = {}, noDeath = {}, killed = {}}
+  P.scanJob, P.scanAt, P.enforceAt = nil, nil, nil
+  P.setTargetSymbols(nil, nil)
+end
+
+-- "ds2pt_target" (the character) / "ds2pt_target_ai" (its ChrAi) / "ds2pt_target_net" (its animation object, last
+-- attack at +50 / +54): what the Values rows read through
+function P.setTargetSymbols(t, ai)
+  local net = ai and P.attackFields(ai)
+  for name, v in pairs({ds2pt_target = t or 0, ds2pt_target_ai = ai or 0, ds2pt_target_net = net or 0}) do
+    P.sym = P.sym or {}
+    if P.sym[name] ~= v then
+      pcall(unregisterSymbol, name)
+      pcall(registerSymbol, name, v, true)
+      P.sym[name] = v
+    end
+  end
+end
+
+function P.desiredMin(c)
+  local mh = P.mh
+  if mh.killed[c] then return nil end
+  if mh.frozen[c] then return mh.frozen[c] end
+  if mh.noDeath[c] or P.enemiesNoDeath then return 1 end
+  return nil
+end
+
+function P.applyMin(c)
+  local mh = P.mh
+  if not P.isChr(c) then mh.orig[c] = nil; return end
+  local cur, hp = P.i32(c + P.OFF.minHp), P.i32(c + P.OFF.hp)
+  if cur == nil or hp == nil then return end
+  local want = P.desiredMin(c)
+  if want then
+    if hp &lt;= 0 or cur == want then return end
+    if mh.orig[c] == nil then mh.orig[c] = cur end
+    P.write("i32", c + P.OFF.minHp, want, string.format("min HP %d -&gt; %d (%s)", cur, want, P.nameOf(c)))
+  elseif mh.orig[c] ~= nil then
+    local orig = mh.orig[c]
+    mh.orig[c] = nil
+    if cur ~= orig then P.write("i32", c + P.OFF.minHp, orig, string.format("min HP back %d -&gt; %d (%s)", cur, orig, P.nameOf(c))) end
+  end
+end
+
+function P.enforce()
+  local list, seen = {}, {}
+  local function add(c) if not seen[c] then seen[c] = true; list[#list + 1] = c end end
+  for c in pairs(P.mh.frozen) do add(c) end
+  for c in pairs(P.mh.noDeath) do add(c) end
+  for c in pairs(P.mh.orig) do add(c) end
+  if P.enemiesNoDeath then for _, c in ipairs(P.chars) do add(c) end end
+  for _, c in ipairs(list) do P.applyMin(c) end
+end
+
+function P.releaseMin()                        -- undo every min-HP change (switching off)
+  P.enemiesNoDeath = false
+  P.mh.frozen, P.mh.noDeath, P.mh.killed = {}, {}, {}
+  for _, c in ipairs((function() local l = {} for c in pairs(P.mh.orig) do l[#l + 1] = c end return l end)()) do
+    P.applyMin(c)
+  end
+end
+
+-- the character search runs in the background (Cheat Engine's scanner, OnScanDone) every 5 s while needed: one class per scan
+function P.scanStep(pc)
+  local now = getTickCount()
+  local job = P.scanJob
+  if job then
+    if job.running or P.msBusy then
+      if now - job.t0 &gt; 15000 then                -- no result: dropped; after 3 of these the search stays off
+        P.scanJob, P.msBusy, P.scanDrops = nil, false, (P.scanDrops or 0) + 1
+        P.log(string.format("character search gave no result in 15 s (%d time(s); last step: %s)", P.scanDrops, tostring(P.step)))
+        if P.scanDrops &gt;= 3 then
+          P.scanOff = true
+          P.say("enemy search switched off (no results); the target is the lock-on target only", true)
+        end
+      end
+      return
+    end
+    job.step = job.step + 1
+    local name = P.SCAN_CLASSES[job.step]
+    if not name then P.scanJob = nil; P.scanAt = now; P.scanned(job); return end
+    P.startScan(job, name)
+    return
+  end
+  -- only while something needs it (0.2.1-dev searched all the time: the game hung on a loading screen ~1 min after it
+  -- started, 10 Nov 21:20; cause not proven, the search reads ~270 MB every few seconds)
+  if not (P.searchOn or P.enemiesNoDeath) then return end
+  if P.scanOff or P.msBusy or (P.scanAt and now - P.scanAt &lt; P.SCAN_MS) then return end
+  if not P.checkVtables() then return end
+  if not P.alloc or P.alloc.pc ~= pc then
+    local lo, hi = P.allocationOf(pc)
+    if not lo then return end
+    P.alloc = {pc = pc, lo = lo, hi = hi}
+  end
+  P.scanJob = {pc = pc, step = 1, found = {}, t0 = now}
+  P.startScan(P.scanJob, P.SCAN_CLASSES[1])
+end
+
+-- a NEW scanner for every scan, read and destroyed in its own OnScanDone: the pattern of Cheat Engine's own
+-- autorun\monoscript.lua. (0.2-dev reused one scanner with newScan() after destroying its found list: Cheat Engine
+-- "Access violation" in the first live run, 10 Nov 2026.)
+function P.startScan(job, name)                  -- callers make sure no scan is running (P.msBusy)
+  job.running, P.msBusy = true, true
+  P.step = "character search: start " .. name
+  local ms = createMemScan()
+  ms.OnScanDone = function(m)
+    P.step = "character search: results " .. name
+    local ok, err = pcall(function()
+      local fl = createFoundList(m)
+      fl.initialize()
+      for i = 0, fl.Count - 1 do job.found[#job.found + 1] = tonumber(fl[i], 16) end
+      fl.destroy()
+    end)
+    if not ok then P.log("character search: " .. tostring(err)) end
+    m.destroy()
+    P.msBusy, job.running = false, false
+    P.step = "character search: done " .. name
+  end
+  ms.firstScan(soExactValue, vtQword, rtRounded, P.hex(P.base + P.RVA.vt[name]), "", P.alloc.lo, P.alloc.hi,
+               "", fsmAligned, "8", true, false, false, false)
+end
+
+function P.scanned(job)
+  if job.pc ~= P.player then return end          -- a load happened meanwhile
+  local list, set = {}, {}
+  for _, a in ipairs(job.found) do
+    if a ~= job.pc and not set[a] and P.saneHp(a) then set[a] = true; list[#list + 1] = a end
+  end
+  for c in pairs(P.charSet) do                   -- gone: forget (its object no longer exists, nothing to undo)
+    if not set[c] then
+      P.hp[c], P.ai[c], P.seen[c], P.history[c] = nil, nil, nil, nil
+      P.mh.orig[c], P.mh.frozen[c], P.mh.noDeath[c], P.mh.killed[c] = nil, nil, nil, nil
+    end
+  end
+  for c, ai in pairs(P.ai) do if ai == false then P.ai[c] = nil end end   -- look for a missing ChrAi again
+  P.chars, P.charSet = list, set
+end
+
+function P.aiOf(c)
+  local ai = P.ai[c]
+  if ai == nil then ai = P.chrAi(c) or false; P.ai[c] = ai end
+  return ai or nil
+end
+
+function P.pushAttack(c, id)
+  local h = P.history[c] or {}
+  h[#h + 1] = id
+  if #h &gt; P.HISTORY then table.remove(h, 1) end
+  P.history[c] = h
+end
+
+function P.track(pc, gmi)
+  local now = getTickCount()
+  P.step = "track: character search"
+  P.scanStep(pc)
+  P.step = "track: lock-on"
+  local t, route = P.lockOn(gmi, pc)
+  P.step = "track: characters"
+  local list = P.chars                           -- the lock-on target is watched even when the search is off
+  if t and not P.charSet[t] then
+    list = {t}
+    for _, c in ipairs(P.chars) do list[#list + 1] = c end
+  end
+  for _, c in ipairs(list) do                    -- last hit (HP went down) and each AI's attack requests
+    local hp = P.i32(c + P.OFF.hp)
+    if hp then
+      local before = P.hp[c]
+      if before and hp &lt; before then P.lastHit, P.lastHitT = c, now end
+      P.hp[c] = hp
+    end
+    local ai = P.aiOf(c)
+    local net, a50, a54 = P.attackFields(ai)    -- the animation object keeps the last attack (see P.attackFields)
+    if net and a50 then
+      local s = P.seen[c]
+      if not s then
+        P.seen[c] = {a50, a54}                     -- first look: the values there may be old, history starts after
+      else
+        if a50 ~= s[1] then s[1] = a50; if a50 &gt;= 0 then P.pushAttack(c, a50) end end
+        if a54 ~= s[2] then s[2] = a54; if a54 and a54 &gt;= 0 and a54 &lt;= 6 then P.pushAttack(c, 50 + a54) end end
+      end
+    end
+  end
+  P.step = "track: target"                       -- target: lock-on; else the later of the last lock-on and the last hit
+  if t then
+    P.lastLock, P.lastLockT, P.target, P.targetSource = t, now, t, route
+  else
+    local best, src = nil, ""
+    if P.lastLock and P.isChr(P.lastLock) then best, src = P.lastLock, "last lock-on" end
+    if P.lastHit and P.isChr(P.lastHit) and (not best or P.lastHitT &gt; P.lastLockT) then best, src = P.lastHit, "last hit" end
+    P.target, P.targetSource = best, src
+  end
+  P.step = "track: min HP"
+  if not P.enforceAt or now - P.enforceAt &gt;= P.ENFORCE_MS then P.enforceAt = now; P.enforce() end
+  P.step = "track: target row"
+  P.showTarget(pc)
+end
+
+function P.showTarget(pc)
+  local t = P.target
+  local ai = t and P.aiOf(t)
+  P.setTargetSymbols(t, ai)
+  local text
+  if not t then
+    text = (P.searchOn or P.enemiesNoDeath) and "Target: none (lock on to an enemy, or hit one)"
+           or "Target: none (lock on to an enemy; 'last hit' needs Find enemies on)"
+  else
+    local notes = {}
+    if P.mh.frozen[t] then notes[#notes + 1] = "HP frozen at " .. P.mh.frozen[t] end
+    if P.mh.noDeath[t] or (P.enemiesNoDeath and not P.mh.killed[t]) then notes[#notes + 1] = "can't die" end
+    local h = P.history[t] or {}
+    local recent = {}
+    for i = math.max(1, #h - 5), #h do recent[#recent + 1] = tostring(h[i]) end
+    local d = P.distance(t, pc)
+    text = string.format("Target: %s | %s, %s m | HP %s / %s%s | attacks: %s", P.nameOf(t), P.targetSource,
+      d == math.huge and "?" or string.format("%.1f", d), tostring(P.i32(t + P.OFF.hp)), tostring(P.i32(t + P.OFF.maxHp)),
+      #notes &gt; 0 and (" | " .. table.concat(notes, ", ")) or "",
+      #recent &gt; 0 and table.concat(recent, ", ") or (ai and "none seen yet" or "no AI found"))
+  end
+  if text ~= P.targetText then
+    P.targetText = text
+    local r = P.rec(P.ID.target)
+    if r then r.Description = text end
+  end
+end
+
+P.register("track", {
+  tick = function(pc, gmi) P.track(pc, gmi) end,
+  load = function() P.resetLoad() end,
+  process = function() P.resetLoad() end,
+  release = function()
+    P.releaseMin()
+    P.target, P.targetText = nil, nil
+    P.setTargetSymbols(nil, nil)
+    local r = P.rec(P.ID.target)
+    if r then r.Description = "Target" end
+  end,
+})
+
+-- ---------------------------------------------------------------------------------------------- target and enemies
+local function needTarget()
+  local t = P.target
+  if t and P.isChr(t) then return t end
+  return nil, "no target (lock on to an enemy, or hit one first)"
+end
+
+local function targetAction(fn)
+  return function()
+    local ok, why = needOffline(); if not ok then return nil, why end
+    local t; t, why = needTarget(); if not t then return nil, why end
+    return fn(t)
+  end
+end
+
+P.entries.targetKill = {kind = "action", run = targetAction(function(t)
+  P.mh.noDeath[t], P.mh.frozen[t], P.mh.killed[t] = nil, nil, true
+  P.applyMin(t)
+  if (P.i32(t + P.OFF.minHp) or 0) &gt; 0 then P.write("i32", t + P.OFF.minHp, 0, "target min HP -&gt; 0 (kill)") end
+  local ok, err = P.write("i32", t + P.OFF.hp, 0, "kill target (" .. P.nameOf(t) .. ")")
+  if not ok then return nil, err end
+  return "killed " .. P.nameOf(t)
+end)}
+
+local function targetHp(value)
+  return targetAction(function(t)
+    local hp = value
+    if value == "full" then hp = math.max(P.i32(t + P.OFF.maxHp) or 0, P.i32(t + P.OFF.capHp) or 0) end
+    if P.mh.frozen[t] then P.mh.frozen[t] = nil; P.applyMin(t) end
+    local ok, err = P.write("i32", t + P.OFF.hp, hp, "target HP -&gt; " .. hp)
+    if not ok then return nil, err end
+    return P.nameOf(t) .. ": HP " .. hp
+  end)
+end
+P.entries.targetOneHp = {kind = "action", run = targetHp(1)}
+P.entries.targetFullHp = {kind = "action", run = targetHp("full")}
+
+P.entries.targetFreeze = {kind = "action", run = targetAction(function(t)
+  if P.mh.frozen[t] then
+    P.mh.frozen[t] = nil; P.applyMin(t)
+    return P.nameOf(t) .. ": HP unfrozen"
+  end
+  local hp = P.i32(t + P.OFF.hp)
+  if not hp or hp &lt;= 0 then return nil, "the target is dead" end
+  P.mh.killed[t], P.mh.frozen[t] = nil, hp
+  P.applyMin(t)
+  return string.format("%s: HP frozen at %d (it can't drop below that)", P.nameOf(t), hp)
+end)}
+
+P.entries.targetNoDeath = {kind = "action", run = targetAction(function(t)
+  if P.mh.noDeath[t] then
+    P.mh.noDeath[t] = nil; P.applyMin(t)
+    return P.nameOf(t) .. ": can die again"
+  end
+  P.mh.killed[t], P.mh.noDeath[t] = nil, true
+  P.applyMin(t)
+  return P.nameOf(t) .. ": can't die"
+end)}
+
+P.entries.enemySearch = {kind = "toggle", name = "find enemies",
+  on = function() P.searchOn = true; return true end,
+  off = function() P.searchOn = false end}
+
+P.entries.enemiesNoDeath = {kind = "toggle", name = "all enemies can't die (finds enemies while on)",
+  on = function()
+    local ok, why = needOffline(); if not ok then return nil, why end
+    P.enemiesNoDeath = true
+    if P.mh then P.enforce() end
+    return true
+  end,
+  off = function()
+    P.enemiesNoDeath = false
+    if P.mh then P.undo("all enemies can't die", P.enforce) end
+  end}
+
+-- --------------------------------------------------------------------------------------------------------- tools
+P.entries.diagnostics = {kind = "action", run = function() return P.writeDiagnostics() end, spoken = "diagnostics written"}
+P.entries.folder = {kind = "action", run = function()
+  local d = P.dataDir()
+  shellExecute(d)
+  return "opened " .. d
+end, spoken = "folder opened"}
+
+P.resetLoad()
+
+-- enemy names by EnemyParam id (enemy-names.json: community enemy-defences sheet + Boss Arena boss list)
+DS2PT.NAMES = {
+  [100000] = "Forest Grotesque (Unarmed)",
+  [100008] = "Forest Grotesque (Unarmed, Black Phantom) - Things Betwixt/Shaded Woods (NG+)",
+  [100010] = "Forest Grotesque (Bone Club)",
+  [100020] = "Forest Grotesque (Rock Thrower)",
+  [101000] = "Kobold - Things Betwixt",
+  [101001] = "Kobold - Shaded Woods / Aldia's Keep",
+  [102000] = "Hollow Soldier (Spear &amp; Shield)",
+  [102010] = "Hollow Soldier (Bastard Sword)",
+  [102011] = "Hollow Soldier (Bastard Sword, Black Phantom) (NG+)",
+  [102020] = "Hollow Soldier (Halberd)",
+  [102030] = "Hollow Soldier (Estoc &amp; Shield)",
+  [102040] = "Hollow Soldier (Bow)",
+  [102100] = "Royal Soldier (Spear &amp; Shield)",
+  [102110] = "Royal Soldier (Bastard Sword)",
+  [102140] = "Royal Soldier (Bow)",
+  [103000] = "Hollow Infantry (Unarmed)",
+  [103010] = "Hollow Infantry (Bandit's Knife)",
+  [103020] = "Hollow Infantry (Sword &amp; Shield) - Forest of Fallen Giants",
+  [103022] = "Hollow Infantry (Sword &amp; Shield) - No-man's Wharf",
+  [103030] = "Hollow Infantry (Axe) - Forest of Fallen Giants",
+  [103032] = "Hollow Infantry (Axe) - No-man's Wharf",
+  [103040] = "Hollow Infantry (Bow) - Forest of Fallen Giants",
+  [103051] = "Hollow Infantry (Bow) - No-man's Wharf",
+  [103111] = "Drangleic Infantry (All Variants)",
+  [105000] = "Amana Shrine Maiden (Healer)",
+  [105010] = "Amana Shrine Maiden (Sorceress)",
+  [106001] = "Congregation / Prowling Magus",
+  [106009] = "Hollow Priest (Black Phantom) - Brightstone Cove Tseldora (NG+)",
+  [106200] = "Hollow Priestess",
+  [107000] = "Parasitized Undead",
+  [108000] = "Hollow Rogue (Daggers)",
+  [108010] = "Hollow Rogue (Club)",
+  [108020] = "Hollow Rogue (Bow)",
+  [113000] = "Varangian Sailor (Sword &amp; Shield)",
+  [113010] = "Varangian Sailor (Scimitars)",
+  [113020] = "Varangian Sailor (Bow)",
+  [115000] = "Undead Traveler (Unarmed) - Statues",
+  [115006] = "Undead Traveler (Unarmed) - Things Betwixt",
+  [115015] = "Undead Traveler (Dagger) - Things Betwixt",
+  [115016] = "Undead Traveler (Dagger) - Things Betwixt (Behind Statue)",
+  [117000] = "Stone Soldier (Spear &amp; Shield)",
+  [117010] = "Stone Soldier (Spear)",
+  [118000] = "Black Hollow Mage - Huntsman’s Copse",
+  [118001] = "Black Hollow Mage (Boss - Executioner’s Chariot)",
+  [118201] = "White Hollow Mage",
+  [121000] = "Giant (Unarmed)",
+  [121010] = "Giant (Club)",
+  [121020] = "Giant (Pyromancer)",
+  [123002] = "Flexile Sentry",
+  [123004] = "Suspicious Shadow - Lost Bastille",
+  [123005] = "Suspicious Shadow - Earthen Peak",
+  [123022] = "Flexile Sentry",
+  [124000] = "Manikin (Claws) - Harvest Valley/Earthen Peak",
+  [124010] = "Manikin (Knife &amp; Shield)",
+  [124020] = "Manikin (Sabre &amp; Shield)",
+  [124030] = "Manikin (Bow)",
+  [124040] = "Manikin (Claws) - Earthen Peak",
+  [124041] = "Manikin (Claws) - Drangleic Castle",
+  [125004] = "Rupturing Hollow (Red Core) - Majula Pit",
+  [125009] = "Rupturing Hollow (Red Core, Black Phantom) - Sinner's Rise (NG+)",
+  [125010] = "Rupturing Hollow (Red Core) - Lost Bastille",
+  [125011] = "Rupturing Hollow (Black Core) - Lost Bastille",
+  [125012] = "Rupturing Hollow (Black Core) - Sinner's Rise",
+  [125013] = "Rupturing Hollow (Black Core) - The Gutter",
+  [125014] = "Rupturing Hollow (Brown Core) - Dragon Aerie",
+  [125015] = "Rupturing Hollow (Yellow Core) - Lost Bastille",
+  [125016] = "Rupturing Hollow (Red Core, Black Phantom) - The Gutter (NG+)",
+  [127000] = "Hollow Prisoner - Huntsman's Copse",
+  [127001] = "Hollow Prisoner - Undead Crypt",
+  [127002] = "Congregation / Prowling Magus",
+  [127003] = "Hollow Prisoner - Harvest Valley / Earthen Peak",
+  [127006] = "Hollow Prisoner - Undead Purgatory",
+  [127011] = "Hollow Prisoner (Torch) - No-man's Wharf / Undead Crypt",
+  [127030] = "Hollow Prisoner (Inside Pots) - Earthen Peak",
+  [127101] = "Hollow Prisoner (Unarmed) - Frozen Eleum Loyce / Frigid Outskirts",
+  [127110] = "Hollow Prisoner (Torch) - Frozen Eleum Loyce",
+  [129000] = "Forest Spirit - Dark Chasm of Old",
+  [129200] = "Forest Spirit - Frozen Eleum Loyce",
+  [131000] = "Lindelt Cleric",
+  [132003] = "Skeleton (Falchions) - Harvest Valley",
+  [132005] = "Skeleton (Falchions) - Majula Basement",
+  [132006] = "Skeleton (Falchions) - Forest of Fallen Giants",
+  [132007] = "Skeleton (Falchions) - Undead Crypt",
+  [132013] = "Skeleton (Falchion &amp; Shield) - Majula Basement",
+  [132016] = "Skeleton (Falchion &amp; Shield) - Harvest Valley",
+  [132025] = "Skeleton (Estoc &amp; Shield) - Majula Basement (NG+2)",
+  [132026] = "Skeleton (Estoc &amp; Shield) - Harvest Valley",
+  [133001] = "Bonewheel Skeleton (Boss - Skeleton Lords)",
+  [133002] = "Bonewheel Skeleton - Majula Basement (NG+6, NG+7)",
+  [134000] = "Gyrm",
+  [135000] = "Gyrm Warrior (All Variants)",
+  [137010] = "Prowling Magus - Aldia's Keep",
+  [137021] = "Congregation / Prowling Magus",
+  [138000] = "Torturer (Catch Pole)",
+  [138001] = "Torturer (Catch Pole, Black Phantom) - (NG+)",
+  [138010] = "Torturer (Whip)",
+  [138011] = "Torturer (Whip, Black Phantom) - (NG+)",
+  [139000] = "Artificial Undead - Huntsman's Copse",
+  [139001] = "Artificial Undead - Harvest Valley",
+  [139008] = "Artificial Undead (Black Phantom) - Huntsman's Copse (NG+)",
+  [139009] = "Artificial Undead (Black Phantom) - Harvest Valley (NG+)",
+  [141000] = "Undead Aberration - Aldia's Keep",
+  [141002] = "Undead Aberration - Sinner's Rise (NG+)",
+  [146010] = "Lord Tseldora",
+  [147001] = "Undead Supplicant - Shrine of Amana",
+  [147004] = "Congregation / Prowling Magus",
+  [147005] = "Undead Supplicant - Harvest Valley / Earthen Peak",
+  [148000] = "Undead Peasant (Pickaxe)",
+  [148020] = "Undead Peasant (Scythe)",
+  [148040] = "Undead Peasant (Torch)",
+  [149010] = "Undead Steelworker - Harvest Valley",
+  [149011] = "Undead Steelworker - Earthen Peak",
+  [150000] = "Stone Knight",
+  [151000] = "Ironclad Soldier - Iron Keep",
+  [151001] = "Ironclad Soldier - Giant Memories",
+  [151200] = "Old Ironclad Soldier - Forest of Fallen Giants (Cardinal Tower)",
+  [151202] = "Old Ironclad Soldier - Forest of Fallen Giants (Soldier's Rest)",
+  [151209] = "Old Ironclad Soldier (Black Phantom) - Forest of Fallen Giants (NG+)",
+  [152000] = "Royal Swordsman (Greatsword) - Drangleic Castle",
+  [152002] = "Royal Swordsman (Greatsword) - Forest of Fallen Giants/Lost Bastille",
+  [152010] = "Royal Swordsman (Crossbow) - Drangleic Castle",
+  [152011] = "Royal Swordsman (Crossbow) - Lost Bastille",
+  [153000] = "Syan Knight (Spear) - Drangleic Castle",
+  [153002] = "Syan Knight (Spear) - Shrine of Amana",
+  [153003] = "Syan Knight (Spear) - Undead Crypt",
+  [153005] = "Syan Knight (Spear) - Huntsman's Copse / Unseen Path to Heide",
+  [153010] = "Syan Knight (Sword) - Forest of Fallen Giants / Shaded Woods / Drangleic Castle",
+  [153013] = "Syan Knight (Sword) - Undead Crypt",
+  [153015] = "Syan Knight (Sword) - Aldia's Keep",
+  [153016] = "Syan Knight (Sword) - Majula Pit",
+  [154000] = "Skeleton Lords",
+  [154010] = "Skeleton Lords",
+  [154020] = "Skeleton Lords",
+  [155000] = "Amana Aberration",
+  [157001] = "Skeleton (Falchions) - Huntsman's Copse",
+  [157005] = "Skeleton (Falchions) (Boss - Executioner’s Chariot)",
+  [157007] = "Skeleton (Falchions) - Majula Basement (NG+5)",
+  [157008] = "Skeleton (Falchions) (Boss - Skeleton Lords)",
+  [157010] = "Skeleton (Falchion &amp; Shield) - Huntsman's Copse",
+  [157013] = "Skeleton (Falchion &amp; Shield) - Boss (Skeleton Lords)",
+  [157014] = "Skeleton (Falchion &amp; Shield) (Executioner’s Chariot)",
+  [157016] = "Skeleton (Falchion &amp; Shield) - Majula Basement (NG+3, NG+4)",
+  [157020] = "Skeleton (Estoc &amp; Shield) - Huntsman's Copse",
+  [157023] = "Skeleton (Estoc &amp; Shield) (Boss - Executioner’s Chariot)",
+  [157025] = "Skeleton (Estoc &amp; Shield) (Boss - Skeleton Lords)",
+  [157030] = "Skeleton (Bow) - Huntsman's Copse",
+  [157033] = "Skeleton (Bow) (Boss - Executioner's Chariot)",
+  [201100] = "Small Boar",
+  [202100] = "Undead Boar - Brightstone Cove Tseldora",
+  [202102] = "Undead Boar - Majula",
+  [203000] = "Parasite Spider",
+  [203002] = "The Duke's Dear Freja",
+  [203009] = "Parasite Spider (Black Phantom) - (NG+)",
+  [204000] = "Poison Moth",
+  [204002] = "Poison Moth - Shrine of Amana / Aldia's Keep",
+  [205000] = "Poison Horn Beetle - Earthen Peak",
+  [205001] = "Poison Horn Beetle - The Gutter",
+  [205102] = "Acid Horn Beetle",
+  [206000] = "Razorback Nightcrawler - Black Gulch",
+  [206001] = "Razorback Nightcrawler - Cave of the Dead",
+  [209000] = "Hunting Dog - Aldia's Keep",
+  [209002] = "Hunting Dog - The Gutter",
+  [210000] = "Basilisk - Things Betwixt / Old Akelarre / Shaded Woods",
+  [210002] = "Basilisk - Aldia's Keep",
+  [210004] = "Basilisk - Unseen Path to Heide",
+  [210005] = "Basilisk - Shrine of Amana",
+  [210010] = "Basilisk - Brightstone Cove Tseldora",
+  [212000] = "Guardian Dragon",
+  [212001] = "Guardian Dragon - Dragon Aerie",
+  [212004] = "Guardian Dragon - Heide's Tower of Flame",
+  [213000] = "Crystal Lizard - Forest of Fallen Giants / Huntsman's Copse",
+  [213002] = "Crystal Lizard - No-man's Wharf",
+  [213005] = "Crystal Lizard - Iron Keep",
+  [213006] = "Crystal Lizard - Doors of Pharros",
+  [213007] = "Crystal Lizard - Drangleic Castle",
+  [213008] = "Crystal Lizard - Brightstone Cove Tseldora",
+  [213009] = "Crystal Lizard - Dragon Aerie",
+  [213010] = "Crystal Lizard - Harvest Valley",
+  [213011] = "Crystal Lizard - Shaded Woods",
+  [213012] = "Crystal Lizard - Majula Pit",
+  [213013] = "Crystal Lizard - Dragon's Sanctum",
+  [213014] = "Crystal Lizard - Brume Tower",
+  [213100] = "Red Crystal Lizard - Brightstone Cove Tseldora / Aldia's Keep",
+  [214001] = "Giant Undead Boar - Brightstone Cove Tseldora (NG+)",
+  [214003] = "Giant Undead Boar - Majula",
+  [216000] = "Wall Ghost - Undead Crypt",
+  [216005] = "Wall Ghost - Drangleic Castle",
+  [217000] = "Dark Stalker - No-man's Wharf",
+  [217001] = "Dark Stalker - Drangleic Castle",
+  [220001] = "Giant Acid Horn Beetle - Aldia's Keep",
+  [220002] = "Giant Acid Horn Beetle - Shrine of Amana",
+  [222000] = "Giant Basilisk - Aldia's Keep",
+  [222002] = "Giant Basilisk - Huntsman's Copse",
+  [223000] = "Royal Rat Authority",
+  [224000] = "Darksucker",
+  [226000] = "Corpse Rat",
+  [226001] = "Royal Rat Vanguard",
+  [226100] = "Royal Rat Vanguard",
+  [226200] = "Rat King - Doors of Pharros",
+  [226202] = "Rat King - Grave of Saints",
+  [227000] = "Stray Dog - Lost Bastille / Belfry Luna",
+  [227001] = "Stray Dog - No-man's Wharf",
+  [227002] = "Stray Dog - Huntsman's Copse",
+  [227009] = "Stray Dog (Black Phantom) - Belfry Luna (NG+)",
+  [227100] = "Stray Dog - Frozen Eleum Loyce",
+  [300000] = "Ogre - Things Betwixt / Forest of Fallen Giants",
+  [300001] = "Ogre - Shrine of Amana",
+  [300002] = "Ogre - Aldia's Keep",
+  [301005] = "Heide Knight (Sword) - Heide's Tower of Flame",
+  [301010] = "Heide Knight (Spear) - Sinner's Rise",
+  [301013] = "Heide Knight (Spear) - Heide's Tower of Flame",
+  [301014] = "Heide Knight (Iron Mask &amp; Spear) - The Gutter",
+  [302000] = "Undead Jailer - No-man’s Wharf / Lost Bastille",
+  [302009] = "Undead Jailer (Black Phantom) - Sinner’s Rise (NG+)",
+  [303300] = "Flexile Sentry",
+  [303302] = "Flexile Sentry - Frozen Eleum Loyce",
+  [303303] = "Flexile Sentry - Sinner's Rise",
+  [305000] = "Smelter Demon",
+  [305200] = "Smelter Demon",
+  [306000] = "Alonne Captain (Katana) - Iron Keep",
+  [306006] = "Alonne Captain (Katana) - Memory of the Old Iron King (NG+2)",
+  [306007] = "Alonne Captain (Katana) - Memory of the Old Iron King",
+  [306008] = "Alonne Captain (Katana, Black Phantom) - Iron Keep (NG+)",
+  [306010] = "Alonne Captain (Greatbow) - Iron Keep",
+  [306011] = "Alonne Captain (Greatbow) - Drangleic Castle",
+  [306019] = "Alonne Captain (Greatbow) - Memory of the Old Iron King (NG+2)",
+  [307001] = "Body of Vengarl",
+  [307107] = "Vengarl (Summon) - Frigid Outskirts",
+  [307108] = "Vengarl (Summon) - Dragon Shrine",
+  [307109] = "Vengarl (Summon) - Throne of Want",
+  [307110] = "Vengarl (NPC)",
+  [308000] = "Lion Clan Warrior",
+  [308100] = "Golden Lion Clan Warrior",
+  [309000] = "Forgotten Giant - Giant Memories",
+  [309001] = "Forgotten Giant - Black Gulch",
+  [309600] = "The Last Giant",
+  [309700] = "Giant Lord",
+  [311000] = "Mounted Overseer",
+  [312001] = "Grave Warden (Sickle) - Undead Crypt",
+  [312011] = "Grave Warden (Spear) - Earthen Peak",
+  [312021] = "Grave Warden (Sickle) - Undead Crypt",
+  [312031] = "Grave Warden (Spear) - Earthen Peak (Before Mytha)",
+  [312032] = "Grave Warden (Spear) - Undead Crypt",
+  [313002] = "Hollow Falconer (Curved Sword) - Brightstone Cove Tseldora",
+  [313003] = "Hollow Falconer (Curved Sword) - Shaded Woods",
+  [313012] = "Hollow Falconer (Straight Sword) - Brightstone Cove Tseldora",
+  [313013] = "Hollow Falconer (Straight Sword) - Shaded Woods",
+  [313021] = "Hollow Falconer (Falcon) - Things Betwixt (NG+)",
+  [313031] = "Hollow Falconer (Bow) - Things Betwixt (NG+)",
+  [313032] = "Hollow Falconer (Bow) - Brightstone Cove Tseldora",
+  [313033] = "Hollow Falconer (Bow) - Shaded Woods",
+  [314000] = "Hollow Primal Knight - Doors of Pharros",
+  [314002] = "Hollow Primal Knight - Unseen Path to Heide",
+  [315000] = "Primal Knight - Drangleic Castle",
+  [316000] = "Desert Sorceress - Drangleic Castle",
+  [316001] = "Desert Sorceress - Earthen Peak",
+  [317000] = "Dragon Acolyte - Aldia’s Keep",
+  [318000] = "The Pursuer - Drangleic Castle",
+  [318010] = "The Pursuer",
+  [318020] = "The Pursuer - Iron Keep",
+  [318030] = "The Pursuer - Lost Bastille",
+  [318040] = "The Pursuer - Things Betwixt",
+  [319000] = "Alonne Knight (Katana) - Iron Keep",
+  [319008] = "Alonne Knight (Katana) - Crown of the Old Iron King",
+  [319009] = "Alonne Knight (Katana, Black Phantom) - Iron Keep (NG+)",
+  [319010] = "Alonne Knight (Greatbow) - Iron Keep",
+  [319011] = "Alonne Knight (Greatbow) - Crown of the Old Iron King",
+  [321000] = "Mimic (Wooden Chest) - Aldia's Keep",
+  [321003] = "Mimic (Wooden Chest) - Earthen Peak",
+  [321004] = "Mimic (Wooden Chest) - The Gutter",
+  [321005] = "Mimic (Wooden Chest) - Drangleic Castle",
+  [321010] = "Mimic (Metal Chest) - Aldia's Keep",
+  [321011] = "Mimic (Metal Chest) - Iron Keep",
+  [321014] = "Mimic (Metal Chest) - Frozen Eleum Loyce",
+  [321015] = "Mimic (Metal Chest) - Frozen Eleum Loyce",
+  [321016] = "Mimic (Metal Chest) - Majula (NG+)",
+  [321017] = "Mimic (Metal Chest) - Brightstone Cove Tseldora",
+  [324000] = "Belfry Gargoyles",
+  [324010] = "Belfry Gargoyle - Drangleic Castle",
+  [324011] = "Belfry Gargoyle - Aldia's Keep",
+  [325000] = "Ruin Sentinel Yahim / Ruin Sentinel Ricce / Ruin Sentinel Alessia",
+  [325010] = "Ruin Sentinel - Drangleic Castle",
+  [326000] = "The Rotten",
+  [330000] = "Old Knight (Sword &amp; Shield) - Heide's Tower of Flame",
+  [330001] = "Old Knight (Sword &amp; Shield) - Heide's Tower of Flame (Path to Cathedral of Blue)",
+  [330010] = "Old Knight (Ultra Greatsword) - Heide's Tower of Flame / Unseen Path to Heide",
+  [330012] = "Old Knight (Ultra Greatsword) - Drangleic Castle",
+  [330019] = "Old Knight (Ultra Greatsword) - Heide's Tower of Flame (NG+)",
+  [330040] = "Old Knight (Great Hammer) - Heide's Tower of Flame",
+  [330043] = "Old Knight (Great Hammer) - Drangleic Castle",
+  [330044] = "Old Knight (Great Hammer) - Shrine of Amana",
+  [330049] = "Old Knight (Great Hammer) - Heide's Tower of Flame (NG+)",
+  [331002] = "Drakekeeper (Sword &amp; Shield)",
+  [331011] = "Drakekeeper (Ultra Greatsword)",
+  [331031] = "Drakekeeper (Great Hammer)",
+  [331041] = "Drakekeeper (Warpick &amp; Greatshield)",
+  [332000] = "Throne Defender / Throne Watcher",
+  [333000] = "Velstadt, the Royal Aegis",
+  [334000] = "Throne Defender / Throne Watcher",
+  [337000] = "Captive Undead (Unarmed) - Huntsman's Copse",
+  [337002] = "Captive Undead (Unarmed) - The Gutter",
+  [337003] = "Captive Undead (Unarmed) - Grave of Saints",
+  [337010] = "Captive Undead (Torch) - Huntsman's Copse",
+  [337011] = "Captive Undead (Torch) - The Gutter",
+  [337020] = "Captive Undead (Broken Straight Sword) - Huntsman's Copse",
+  [337022] = "Captive Undead (Dark Broken Straight Sword) - The Gutter",
+  [500000] = "Covetous Demon",
+  [500100] = "Covetous Demon - Frozen Eleum Loyce",
+  [501000] = "Mytha, the Baneful Queen",
+  [502000] = "Manscorpion Tark (NPC)",
+  [502009] = "Manscorpion Tark (Summon)",
+  [503000] = "Scorpioness Najka",
+  [504000] = "Looking Glass Knight",
+  [506100] = "Darklurker",
+  [506101] = "Darklurker",
+  [506500] = "Grave Warden Agdayne (NPC)",
+  [506509] = "Grave Warden Agdayne (Summon)",
+  [509000] = "Leydia Witch",
+  [511000] = "Imperious Knight",
+  [512000] = "Leydia Pyromancer",
+  [514600] = "Vendrick",
+  [600000] = "Ancient Dragon",
+  [601000] = "Flame Lizard - Forest of Fallen Giants",
+  [601001] = "Flame Lizard - Memory of the Old Iron King",
+  [602000] = "Demon of Song",
+  [603000] = "The Duke's Dear Freja",
+  [603100] = "The Duke's Dear Freja (Encounter) - (NG+)",
+  [607000] = "Old Iron King",
+  [608000] = "Corrosive Ant Queen",
+  [611010] = "Dragonrider / Dragonrider",
+  [611500] = "Dragonrider / Dragonrider",
+  [611510] = "Dragonrider",
+  [611520] = "Dragonrider (Halberd) - Undead Crypt",
+  [611530] = "Dragonrider (Halberd) - Shrine of Amana",
+  [619110] = "Executioner's Chariot",
+  [619111] = "Executioner's Chariot - Drangleic Castle",
+  [625000] = "Old Dragonslayer",
+  [626000] = "The Lost Sinner",
+  [627000] = "Nashandra",
+  [628000] = "Royal Rat Authority",
+  [650000] = "Iron Warrior (Smelter Hammer) - Brume Tower (Upper)",
+  [650001] = "Iron Warrior (Smelter Hammer) - Brume Tower (Lower)",
+  [650003] = "Iron Warrior (Smelter Hammer) - Brume Tower (NG+7)",
+  [650011] = "Iron Warrior (Mace) - Brume Tower",
+  [650012] = "Iron Warrior (Mace) - Iron Passage",
+  [650013] = "Iron Warrior (Mace) - Brume Tower (NG+7) / Iron Passage (NG+2)",
+  [651000] = "Fume Sorcerer (Brume Tower) (Upper)",
+  [651001] = "Fume Sorcerer (Brume Tower) (Lower)",
+  [651002] = "Fume Sorcerer (Iron Passage)",
+  [653000] = "Ashen Warrior (Axes) - Brume Tower (Upper)",
+  [653002] = "Ashen Warrior (Axes) - Brume Tower (Lower)",
+  [653003] = "Ashen Warrior (Axes) - Iron Passage",
+  [653004] = "Ashen Warrior (Fire Axes) - Brume Tower",
+  [653006] = "Ashen Warrior (Axes, Black Phantom) - Brume Tower (NG+2/NG+7)",
+  [653010] = "Ashen Warrior (Sword) - Brume Tower (Upper)",
+  [653011] = "Ashen Warrior (Sword) - Brume Tower (Lower)",
+  [653012] = "Ashen Warrior (Sword) - Iron Passage",
+  [653020] = "Ashen Warrior (Halberd &amp; Shield) - Brume Tower (Upper)",
+  [653021] = "Ashen Warrior (Halberd &amp; Shield) - Brume Tower (Lower)",
+  [653022] = "Ashen Warrior (Halberd &amp; Shield) - Iron Passage",
+  [653029] = "Ashen Warrior (Halberd &amp; Shield, Black Phantom) - Brume Tower (NG+2)",
+  [653030] = "Ashen Warrior (Bow) - Brume Tower (Upper)",
+  [653031] = "Ashen Warrior (Bow) - Brume Tower (Lower)",
+  [654000] = "Ashen Crawler",
+  [656000] = "Possessed Armor - Brume Tower (Upper)",
+  [656001] = "Possessed Armor - Brume Tower (Lower)",
+  [656005] = "Possessed Armor - Iron Passage",
+  [656006] = "Possessed Armor - Iron Passage (NG+2) / Brume Tower (NG+7)",
+  [657000] = "Barrel Carrier - Brume Tower (Upper)",
+  [657001] = "Barrel Carrier - Brume Tower (Lower)",
+  [658000] = "Alsanna, Silent Oracle",
+  [659000] = "Rampart Golem - Frozen Eleum Loyce",
+  [659001] = "Rampart Golem - Frozen Eleum Loyce",
+  [659002] = "Rampart Golem - Frigid Outskirts",
+  [659003] = "Rampart Golem (Black Phantom) - Frozen Eleum Loyce (NG+2)",
+  [659005] = "Rampart Golem (Black Phantom) - Frigid Outskirts (NG+2)",
+  [660000] = "Crystal Golem",
+  [660002] = "Crystal Golem (Black Phantom) - (NG+2)",
+  [661000] = "Frozen Reindeer",
+  [662000] = "Rampart Hedgehog",
+  [662001] = "Rampart Hedgehog (Black Phantom) - (NG+2)",
+  [663000] = "Rampart Spearman (Ice Rapier, Armored)",
+  [663001] = "Rampart Spearman (Ice Rapier)",
+  [663004] = "Rampart Spearman (Ice Rapier, Armored, Black Phantom) - (NG+2)",
+  [663010] = "Rampart Spearman (Spear &amp; Shield, Armored)",
+  [663011] = "Rampart Spearman (Spear &amp; Shield)",
+  [665000] = "Sanctum Knight (Scimitars)",
+  [665010] = "Sanctum Knight (Crossbows)",
+  [666000] = "Sanctum Soldier (Mace) - Shulva",
+  [666001] = "Sanctum Soldier (Mace) - Cave of the Dead",
+  [666002] = "Sanctum Soldier (Mace) - Dragon's Sanctum",
+  [666010] = "Sanctum Soldier (Lance) - Shulva",
+  [666011] = "Sanctum Soldier (Lance) - Cave of the Dead",
+  [666020] = "Sanctum Soldier (Bow) - Shulva",
+  [666021] = "Sanctum Soldier (Bow) - Cave of the Dead",
+  [666040] = "Sanctum Soldier (Mace, Poison Aura) - Dragon's Sanctum",
+  [666041] = "Sanctum Soldier (Mace, Poison Aura) - Cave of the Dead",
+  [666050] = "Sanctum Soldier (Lance, Poison Aura) - Dragon's Sanctum",
+  [666080] = "Sanctum Soldier (Torch, Poison Aura) - Cave of the Dead",
+  [670000] = "Sanctum Priestess",
+  [671000] = "Poison Statue Cluster - Shulva",
+  [671001] = "Poison Statue Cluster - Black Gulch (NG+)",
+  [671100] = "Petrifying Statue Cluster",
+  [672000] = "Corrosive Ant - Shulva",
+  [672001] = "Corrosive Ant - Dragon’s Sanctum",
+  [672002] = "Corrosive Ant - The Gutter",
+  [674000] = "Pagan Tree",
+  [675000] = "Fume Knight",
+  [677000] = "Retainer Sorcerer (All Variants)",
+  [678000] = "Ice Golem - Frozen Eleum Loyce",
+  [679000] = "Lud, the King's Pet / Zallen, the King's Pet",
+  [679002] = "Lud, the King's Pet / Zallen, the King's Pet",
+  [679100] = "Aava, the King's Pet",
+  [680000] = "Sir Alonne",
+  [681000] = "Sinh, the Slumbering Dragon",
+  [682000] = "Elana, the Squalid Queen",
+  [683000] = "Imperfect",
+  [685000] = "Skeleton (Falchion &amp; Shield) (Boss - Elana, the Squalid Queen)",
+  [686000] = "Small Undead Boar (Boss - Elana, the Squalid Queen)",
+  [687000] = "Velstadt, the Royal Aegis (Boss - Elana, the Squalid Queen)",
+  [689000] = "Charred Loyce Knight (All Variants)",
+  [690000] = "Burnt Ivory King",
+  [692000] = "Aldia, Scholar of the First Sin",
+  [694000] = "Forlorn (Greatsword) - Forest of Fallen Giants",
+  [694001] = "Forlorn (Greatsword) - No-man's Wharf",
+  [694002] = "Forlorn (Greatsword) - Lost Bastille",
+  [694003] = "Forlorn (Greatsword) - Huntsman's Copse",
+  [694004] = "Forlorn (Greatsword) - Harvest Valley / Earthen Peak",
+  [694005] = "Forlorn (Greatsword) - Iron Keep",
+  [694006] = "Forlorn (Greatsword) - Black Gulch",
+  [694007] = "Forlorn (Greatsword) - Shaded Woods",
+  [694008] = "Forlorn (Greatsword) - Brightstone Cove Tseldora",
+  [694009] = "Forlorn (Greatsword) - Aldia's Keep",
+  [695001] = "Forlorn (Scythe) - Drangleic Castle",
+  [695002] = "Forlorn (Scythe) - Shrine of Amana",
+  [695003] = "Forlorn (Scythe) - Undead Crypt",
+  [695004] = "Forlorn (Scythe) - Aldia's Keep",
+  [695005] = "Forlorn (Scythe) - Dragon Aerie",
+  [695006] = "Forlorn (Scythe) - Shulva / Brume Tower / Frozen Eleum Loyce",
+  [700500] = "Emerald Herald - Majula",
+  [700502] = "Emerald Herald - Drangleic Castle / Throne of Want",
+  [700503] = "Emerald Herald - Undead Crypt",
+  [700504] = "Emerald Herald - Dragon Aerie",
+  [704500] = "Laddersmith Gilligan",
+  [705500] = "Strowen",
+  [705600] = "Morrel",
+  [705800] = "Griant",
+  [723000] = "Milibeth",
+  [724000] = "Captain Drummond - Memory of Vammar",
+  [724002] = "Captain Drummond (Summon) - Memory of Jeigh",
+  [725000] = "Darkdiver Grandahl - Shaded Woods",
+  [725002] = "Darkdiver Grandahl - Black Gulch",
+  [725003] = "Darkdiver Grandahl - Drangleic Castle",
+  [726002] = "Lonesome Gavlan - Harvest Valley",
+  [726003] = "Lonesome Gavlan - No-man's Wharf",
+  [726004] = "Lonesome Gavlan - Doors of Pharros",
+  [730000] = "Looking Glass Phantom (Faraam) - King’s Passage",
+  [730001] = "Looking Glass Phantom (Faraam) - Aldia's Keep",
+  [731010] = "Looking Glass Phantom (Knight) - King’s Passage",
+  [731011] = "Looking Glass Phantom (Knight) - Aldia's Keep",
+  [732000] = "The Lost Sinner",
+  [733000] = "The Lost Sinner",
+  [741000] = "Crestfallen Saulden",
+  [742000] = "Creighton the Wanderer - Brightstone Cove Tseldora",
+  [742002] = "Creighton the Wanderer - Shaded Woods",
+  [742003] = "Creighton the Wanderer - Huntsman's Copse",
+  [742009] = "Creighton the Wanderer (Summon) - Huntsman’s Copse",
+  [743000] = "Benhart of Jugo - Forest of Fallen Giants",
+  [743002] = "Benhart of Jugo - Old Akelarre",
+  [743003] = "Benhart of Jugo - Drangleic Castle",
+  [743004] = "Benhart of Jugo - Memory of Orro",
+  [743006] = "Benhart of Jugo (Summon) - King’s Passage",
+  [743007] = "Benhart of Jugo (Summon) - Throne of Want",
+  [743008] = "Benhart of Jugo (Summon) - Memory of Jeigh",
+  [743009] = "Benhart of Jugo (Summon) - Brightstone Cove Tseldora",
+  [743010] = "Benhart of Jugo (Summon) - Dragon's Rest",
+  [744000] = "Mild Mannered Pate - Forest of Fallen Giants",
+  [744002] = "Mild Mannered Pate - Brightstone Cove Tseldora",
+  [744003] = "Mild Mannered Pate - Earthen Peak",
+  [744009] = "Mild Mannered Pate (Summon) - Forest of Fallen Giants",
+  [751000] = "Cartographer Cale",
+  [752000] = "Lucatiel of Mirrah - Aldia’s Keep",
+  [752002] = "Lucatiel of Mirrah - Lost Bastille",
+  [752003] = "Lucatiel of Mirrah - Earthen Peak",
+  [752004] = "Lucatiel of Mirrah - No-man's Wharf",
+  [752005] = "Lucatiel of Mirrah - Black Gulch",
+  [752006] = "Lucatiel of Mirrah (Summon) - Black Gulch",
+  [752007] = "Lucatiel of Mirrah (Summon) - Iron Keep",
+  [752008] = "Lucatiel of Mirrah (Summon) - No-man's Wharf",
+  [752009] = "Lucatiel of Mirrah (Summon) - Sinner’s Rise",
+  [752010] = "Lucatiel of Mirrah (Summon) - Grand Cathedral",
+  [753000] = "Bell Keeper (NPC) - Belfry Luna",
+  [753002] = "Bell Keeper (NPC) - Belfry Sol",
+  [753003] = "Bell Keeper - Belfry Luna",
+  [753004] = "Bell Keeper - Belfry Sol",
+  [753008] = "Bell Keeper (Black Phantom) - Belfry Sol",
+  [753009] = "Bell Keeper (Black Phantom) - Belfry Luna",
+  [754000] = "Merchant Hag Melentia",
+  [760000] = "Milfanito - Shrine of Amana",
+  [760200] = "Milfanito - Drangleic Castle",
+  [761000] = "Maughlin the Armourer",
+  [762000] = "Stone Trader Chloanne - Earthen Peak",
+  [762002] = "Stone Trader Chloanne - Majula",
+  [763000] = "Rosabeth of Melfia",
+  [764000] = "Blacksmith Lenigrast",
+  [764300] = "Steady Hand McDuff",
+  [766000] = "Carhillion of the Fold",
+  [768000] = "Straid of Olaphis",
+  [769000] = "Licia of Lindeldt",
+  [770000] = "Felkin the Outcast",
+  [771000] = "Royal Sorcerer Navlaan",
+  [771004] = "Royal Sorcerer Navlaan (Invader) - Drangleic Castle",
+  [771005] = "Royal Sorcerer Navlaan (Invader) - The Gutter",
+  [771007] = "Royal Sorcerer Navlaan (Invader) - Aldia's Keep / Dragon Aerie",
+  [771009] = "Royal Sorcerer Navlaan (Invader) - Brightstone Cove Tseldora",
+  [771010] = "Royal Sorcerer Navlaan (Invader) - Forest of Fallen Giants",
+  [772000] = "Magerold of Lanafir",
+  [776000] = "Weaponsmith Ornifex - Brightstone Cove Tseldora",
+  [776002] = "Weaponsmith Ornifex - Shaded Woods",
+  [783000] = "Titchy Gren",
+  [784000] = "Cromwell the Pardoner",
+  [785000] = "Blue Sentinel Targray",
+  [810003] = "Masterless Glencour - Heide's Tower of Flame",
+  [810005] = "Masterless Glencour - Frozen Eleum Loyce",
+  [810006] = "Masterless Glencour - Belfry Luna",
+  [811000] = "Lone Hunter Schmidt - Black Gulch",
+  [811001] = "Lone Hunter Schmidt - Shrine of Amana",
+  [812000] = "Pilgrim Bellclaire - Lost Bastille",
+  [812002] = "Pilgrim Bellclaire - Drangleic Castle",
+  [813000] = "Felicia the Brave - Shrine of Amana",
+  [813001] = "Felicia the Brave - Lost Bastille",
+  [814000] = "Melinda the Butcher (Summon) - Dragon Shrine",
+  [814009] = "Melinda the Butcher (Invader) - The Gutter",
+  [820000] = "Vorgel the Sinner - Belfry Luna",
+  [821000] = "Merciless Roenna - Huntsman's Copse",
+  [822003] = "Peculiar Kindalur - Shrine of Amana",
+  [823000] = "Dragonfang Villard - Dragon Shrine",
+  [824000] = "Aslatiel of Mirrah - Aldia's Keep",
+  [831000] = "Dingy Cleric Phantom - Majula Pit (NG+)",
+  [831100] = "Faraam Knight Phantom - Majula Pit (NG+)",
+  [832000] = "Underworld Deadeye - Dark Chasm of Old",
+  [832100] = "Abyss Ironclad - Dark Chasm of Old",
+  [832200] = "Pretender to the Xanthous Throne - Dark Chasm of Old",
+  [832400] = "Tenebrous Rogue - Dark Chasm of Old",
+  [832500] = "The Ghost of Princes Past - Dark Chasm of Old",
+  [832600] = "A Chip Off the Ol’ Rock - Dark Chasm of Old",
+  [832700] = "Shadowveil Assassin - Dark Chasm of Old",
+  [833000] = "Butcher Phantom - Shrine of Amana (NG+)",
+  [835000] = "Black Dragon Knight (All Variants)",
+  [836000] = "Mad Warrior Phantom - Belfry Sol",
+  [836100] = "Greatsword Bell Keeper Phantom - Belfry Sol",
+  [836200] = "Dual Avelyn Bell Keeper Phantom - Belfry Sol",
+  [836300] = "Mage Bell Keeper Phantom - Belfry Sol",
+  [836400] = "Ironclad Warrior Phantom - Iron Keep (NG+)",
+  [837000] = "Foreign Wanderer Phantom - Things Betwixt (NG+)",
+  [837100] = "Foreign Wanderer - Things Betwixt",
+  [837201] = "Foreign Wanderer - Things Betwixt (Behind Statue)",
+  [837400] = "Greatsword Foreigner Phantom - Things Betwixt",
+  [838200] = "Forest Guardian (All Variants) - Shaded Woods",
+  [838201] = "Forest Guardian (All Variants) - Shaded Woods (Path to Drangleic Castle)",
+  [842000] = "Syan Knight Phantom - Forest of Fallen Giants (NG+)",
+  [843000] = "Knight Phantom - Forest of Fallen Giants (NG+)",
+  [844000] = "Catarina Knight Phantom - Forest of Fallen Giants (NG+)",
+  [846000] = "Porcine Peasant Phantom - Brightstone Cove Tseldora",
+  [847000] = "Executioner Phantom - Heide's Tower of Flame (NG+)",
+  [847100] = "Sentinel Phantom - Heide's Tower of Flame (NG+)",
+  [848000] = "Dual Wielding Swordsman Phantom - Brightstone Cove Tseldora (NG+)",
+  [849000] = "Nameless Usurper - Drangleic Castle",
+  [849001] = "Nameless Usurper - Undead Crypt",
+  [849100] = "Jester Thomas (Summon) - Earthen Peak",
+  [849200] = "Rhoy the Explorer - Grave of Saints",
+  [850000] = "Painting Guardian Phantom - Aldia's Keep (NG+)",
+  [852000] = "Greatsword Phantom - Undead Purgatory",
+  [853000] = "Bowman Guthry - Doors of Pharros / Brightstone Cove Tseldora",
+  [853100] = "Ashen Knight Boyd - Brightstone Cove Tseldora",
+  [853101] = "Ashen Knight Boyd - King’s Passage",
+  [853200] = "Drakekeeper Knight Phantom - Drangleic Castle (NG+)",
+  [853500] = "Washing Pole Phantom - Drangleic Castle (NG+)",
+  [854000] = "Aurous Knight Phantom - No-man's Wharf (NG+)",
+  [860000] = "Rockshield Baldyr - Shulva",
+  [861000] = "Jester Thomas - Dragon’s Sanctum",
+  [862000] = "Cerah the Old Explorer / Ancient Soldier Varg / Afflicted Graverobber",
+  [863000] = "Cerah the Old Explorer / Ancient Soldier Varg / Afflicted Graverobber",
+  [864000] = "Cerah the Old Explorer / Ancient Soldier Varg / Afflicted Graverobber",
+  [865000] = "Abbess Feeva - Dragon’s Rest",
+  [865002] = "Abbess Feeva - Frigid Outskirts",
+  [866000] = "Ruined Aflis - Cave of the Dead",
+  [866001] = "Ruined Aflis - Forest of Fallen Giants",
+  [867000] = "Steelheart Ellie - Dragon’s Rest",
+  [867001] = "Steelheart Ellie - Brume Tower",
+  [867100] = "Steelheart Ellie - Frozen Eleum Loyce",
+  [868000] = "Transcendent Edde - Dragon’s Rest",
+  [868100] = "Black Dragon Knight Phantom",
+  [869000] = "Rapacious Andrei - Cave of the Dead",
+  [870000] = "Quicksword Rachel - Brume Tower",
+  [871000] = "Maldron the Assassin - Brume Tower",
+  [871100] = "Maldron the Assassin - Frozen Eleum Loyce",
+  [872000] = "Astrologer - Iron Passage",
+  [872009] = "Astrologer (Black Phantom) - Iron Passage (NG+2)",
+  [873000] = "Notched Whip Phantom - Brume Tower (NG+2)",
+  [874000] = "Carhillion of the Fold (Summon) - Brume Tower",
+  [875000] = "Steel-willed Lorrie - Iron Passage",
+  [875001] = "Steel-willed Lorrie - Memory of the Old Iron King",
+  [876000] = "Drifter Swordsman Aidel - Brume Tower/Memory of the Old Iron King",
+  [876002] = "Drifter Swordsman Aidel - Belfry Sol",
+  [877000] = "Castaway Witch Donna - Frozen Eleum Loyce",
+  [878000] = "Hexer Nicholai - Frozen Eleum Loyce",
+  [879000] = "Holy Knight Aurheim - Frozen Eleum Loyce",
+  [880000] = "Drakeblood Knight - Dragon’s Sanctum",
+  [881000] = "Prowler - Brume Tower",
+  [882000] = "Prowlers - Brume Tower",
+  [883000] = "Wall Watchman (Drakekeeper's Sword) - Frozen Eleum Loyce",
+  [883100] = "Wall Watchman (Greatsword) - Frozen Eleum Loyce",
+  [883200] = "Wall Watchman (Drakekeeper's Warpick) - Frozen Eleum Loyce",
+  [884001] = "Twiggy Shei - Grand Cathedral",
+  [885000] = "Exiled Brave (All Variants) - Frigid Outskirts",
+  [885001] = "Exiled Brave (All Variants, Black Phantom) - Frigid Outskirts (NG+2)",
+  [886000] = "Insolent Knight - Undead Crypt",
+  [887000] = "Gutter Denizen - The Gutter",
+  [888000] = "Pyromancer - Shrine of Amana",
+  [891000] = "Sellsword Luet - Forest of Fallen Giants",
+  [891001] = "Sellsword Luet - Sinner’s Rise",
+  [891002] = "Sellsword Luet - Drangleic Castle",
+  [891003] = "Sellsword Luet - Aldia's Keep",
+  [891004] = "Sellsword Luet - Frozen Eleum Loyce",
+  [891500] = "Devotee Scarlett - Earthen Peak",
+  [891501] = "Devotee Scarlett - Undead Crypt",
+  [891502] = "Devotee Scarlett - Heide's Tower of Flame",
+  [892000] = "Manhunter O'Harrah - Iron Keep",
+  [892001] = "Manhunter O'Harrah - Brightstone Cove Tseldora",
+  [892002] = "Manhunter O'Harrah - Frigid Outskirts",
+  [892500] = "Bashful Ray - Huntsman's Copse",
+  [892501] = "Bashful Ray - Earthen Peak",
+  [892502] = "Bashful Ray - Black Gulch",
+  [892503] = "Bashful Ray - Brightstone Cove Tseldora",
+  [892504] = "Bashful Ray - Drangleic Castle",
+  [892505] = "Bashful Ray - Dragon Shrine",
+  [893000] = "Bradley of the Old Guard - No-man's Wharf",
+  [893001] = "Bradley of the Old Guard - Shaded Woods",
+  [893002] = "Bradley of the Old Guard - Throne of Want",
+  [896000] = "Woodland Child Victor - Black Gulch",
+  [896500] = "Woodland Child Gully - Black Gulch",
+  [897000] = "Fencer Sharron - Iron Keep",
+  [897001] = "Fencer Sharron - Dragon Aerie",
+  [897500] = "Armorer Dennis - Forest of Fallen Giants",
+  [897501] = "Armorer Dennis - Iron Keep",
+  [898000] = "Oliver the Collector - Iron Keep",
+}
+
+-- ---------------------------------------------------------------------------------------------- the entry ticked
+local ok, done, why = pcall(DS2PT.start, memrec)
+if not (ok and done) then
+  local msg = ok and why or tostring(done)
+  DS2PT.stop()
+  memrec.Description = "DS2 Practice Table 0.2.4-dev (tick to start: game at the title screen or in game, Steam in Offline Mode)  [NOT on: " .. msg .. "]"
+  error("DS2 Practice Table: " .. msg, 0)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.stop then DS2PT.stop() end
+memrec.Description = "DS2 Practice Table 0.2.4-dev (tick to start: game at the title screen or in game, Steam in Offline Mode)" .. ((DS2PT and DS2PT.stopReason) and ("  [switched off: " .. DS2PT.stopReason .. "]") or "")
+</AssemblerScript>
+      <CheatEntries>
+        <CheatEntry>
+          <ID>1</ID>
+          <Description>"Messages: none yet"</Description>
+          <GroupHeader>1</GroupHeader>
+        </CheatEntry>
+        <CheatEntry>
+          <ID>10</ID>
+          <Description>"Player"</Description>
+          <GroupHeader>1</GroupHeader>
+          <CheatEntries>
+            <CheatEntry>
+              <ID>11</ID>
+              <Description>"Can't die (HP stops at 1, you still take hits)  [Num /]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Can't die (HP stops at 1, you still take hits)  [Num /]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "playerNoDeath", "Can't die (HP stops at 1, you still take hits)  [Num /]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Can't die (HP stops at 1, you still take hits)  [Num /]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "playerNoDeath", "Can't die (HP stops at 1, you still take hits)  [Num /]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>111</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>12</ID>
+              <Description>"Full HP  [Num 1]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Full HP  [Num 1]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "playerFullHp", "Full HP  [Num 1]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Full HP  [Num 1]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "playerFullHp", "Full HP  [Num 1]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>97</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>13</ID>
+              <Description>"1 HP"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: 1 HP. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "playerOneHp", "1 HP")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "1 HP  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "playerOneHp", "1 HP") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>14</ID>
+              <Description>"Die"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Die. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "playerDie", "Die")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Die  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "playerDie", "Die") end
+</AssemblerScript>
+            </CheatEntry>
+          </CheatEntries>
+        </CheatEntry>
+        <CheatEntry>
+          <ID>20</ID>
+          <Description>"Positions"</Description>
+          <GroupHeader>1</GroupHeader>
+          <CheatEntries>
+            <CheatEntry>
+              <ID>21</ID>
+              <Description>"Save position 1  [Num 7]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Save position 1  [Num 7]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "save1", "Save position 1  [Num 7]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Save position 1  [Num 7]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "save1", "Save position 1  [Num 7]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>103</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>22</ID>
+              <Description>"Restore position 1  [Num 9]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Restore position 1  [Num 9]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "load1", "Restore position 1  [Num 9]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Restore position 1  [Num 9]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "load1", "Restore position 1  [Num 9]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>105</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>23</ID>
+              <Description>"Save position 2"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Save position 2. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "save2", "Save position 2")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Save position 2  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "save2", "Save position 2") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>24</ID>
+              <Description>"Restore position 2"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Restore position 2. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "load2", "Restore position 2")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Restore position 2  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "load2", "Restore position 2") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>25</ID>
+              <Description>"Save position 3"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Save position 3. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "save3", "Save position 3")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Save position 3  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "save3", "Save position 3") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>26</ID>
+              <Description>"Restore position 3"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Restore position 3. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "load3", "Restore position 3")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Restore position 3  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "load3", "Restore position 3") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>27</ID>
+              <Description>"Nudge forward 1 m  [Num 8]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Nudge forward 1 m  [Num 8]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "nudge_forward", "Nudge forward 1 m  [Num 8]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Nudge forward 1 m  [Num 8]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_forward", "Nudge forward 1 m  [Num 8]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>104</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>28</ID>
+              <Description>"Nudge back 1 m  [Num 2]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Nudge back 1 m  [Num 2]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "nudge_back", "Nudge back 1 m  [Num 2]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Nudge back 1 m  [Num 2]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_back", "Nudge back 1 m  [Num 2]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>98</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>29</ID>
+              <Description>"Nudge left 1 m  [Num 4]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Nudge left 1 m  [Num 4]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "nudge_left", "Nudge left 1 m  [Num 4]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Nudge left 1 m  [Num 4]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_left", "Nudge left 1 m  [Num 4]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>100</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>30</ID>
+              <Description>"Nudge right 1 m  [Num 6]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Nudge right 1 m  [Num 6]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "nudge_right", "Nudge right 1 m  [Num 6]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Nudge right 1 m  [Num 6]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_right", "Nudge right 1 m  [Num 6]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>102</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>31</ID>
+              <Description>"Nudge up 1 m  [Num +]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Nudge up 1 m  [Num +]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "nudge_up", "Nudge up 1 m  [Num +]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Nudge up 1 m  [Num +]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_up", "Nudge up 1 m  [Num +]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>107</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>32</ID>
+              <Description>"Nudge down 1 m  [Num -]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Nudge down 1 m  [Num -]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "nudge_down", "Nudge down 1 m  [Num -]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Nudge down 1 m  [Num -]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_down", "Nudge down 1 m  [Num -]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>109</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>38</ID>
+              <Description>"Undo last move (nudge, restore or spot; up to 30 back)  [Num 5]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Undo last move (nudge, restore or spot; up to 30 back)  [Num 5]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "undoMove", "Undo last move (nudge, restore or spot; up to 30 back)  [Num 5]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Undo last move (nudge, restore or spot; up to 30 back)  [Num 5]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "undoMove", "Undo last move (nudge, restore or spot; up to 30 back)  [Num 5]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>101</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>33</ID>
+              <Description>"Save a named spot..."</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Save a named spot.... Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "saveSpot", "Save a named spot...")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Save a named spot...  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "saveSpot", "Save a named spot...") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>34</ID>
+              <Description>"Go to a named spot..."</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Go to a named spot.... Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "goSpot", "Go to a named spot...")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Go to a named spot...  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "goSpot", "Go to a named spot...") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>35</ID>
+              <Description>"Delete a named spot..."</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Delete a named spot.... Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "deleteSpot", "Delete a named spot...")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Delete a named spot...  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "deleteSpot", "Delete a named spot...") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>36</ID>
+              <Description>"Nudge setting: flip forward / back (tick if Num 8 moves you backwards)"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Nudge setting: flip forward / back (tick if Num 8 moves you backwards). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "flipForward", "Nudge setting: flip forward / back (tick if Num 8 moves you backwards)")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Nudge setting: flip forward / back (tick if Num 8 moves you backwards)  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "flipForward", "Nudge setting: flip forward / back (tick if Num 8 moves you backwards)") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>37</ID>
+              <Description>"Nudge setting: flip left / right (tick if Num 4 moves you right)"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Nudge setting: flip left / right (tick if Num 4 moves you right). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "flipRight", "Nudge setting: flip left / right (tick if Num 4 moves you right)")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Nudge setting: flip left / right (tick if Num 4 moves you right)  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "flipRight", "Nudge setting: flip left / right (tick if Num 4 moves you right)") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>39</ID>
+              <Description>"Nudge setting: don't catch falls (off: a drop of over 5 m within 5 s of a move puts you back)"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Nudge setting: don't catch falls (off: a drop of over 5 m within 5 s of a move puts you back). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "noFallCatch", "Nudge setting: don't catch falls (off: a drop of over 5 m within 5 s of a move puts you back)")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Nudge setting: don't catch falls (off: a drop of over 5 m within 5 s of a move puts you back)  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "noFallCatch", "Nudge setting: don't catch falls (off: a drop of over 5 m within 5 s of a move puts you back)") end
+</AssemblerScript>
+            </CheatEntry>
+          </CheatEntries>
+        </CheatEntry>
+        <CheatEntry>
+          <ID>40</ID>
+          <Description>"Target"</Description>
+          <GroupHeader>1</GroupHeader>
+          <CheatEntries>
+            <CheatEntry>
+              <ID>41</ID>
+              <Description>"Kill  [Num 0]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Kill  [Num 0]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "targetKill", "Kill  [Num 0]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Kill  [Num 0]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetKill", "Kill  [Num 0]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>96</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>42</ID>
+              <Description>"1 HP  [Num 3]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: 1 HP  [Num 3]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "targetOneHp", "1 HP  [Num 3]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "1 HP  [Num 3]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetOneHp", "1 HP  [Num 3]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>99</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>43</ID>
+              <Description>"Full HP"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Full HP. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "targetFullHp", "Full HP")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Full HP  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetFullHp", "Full HP") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>44</ID>
+              <Description>"Freeze HP (again: unfreeze)  [Num *]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Freeze HP (again: unfreeze)  [Num *]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "targetFreeze", "Freeze HP (again: unfreeze)  [Num *]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Freeze HP (again: unfreeze)  [Num *]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetFreeze", "Freeze HP (again: unfreeze)  [Num *]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>106</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>45</ID>
+              <Description>"Can't die (again: can die)"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Can't die (again: can die). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "targetNoDeath", "Can't die (again: can die)")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Can't die (again: can die)  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetNoDeath", "Can't die (again: can die)") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>46</ID>
+              <Description>"Find enemies in the background (for 'last hit'; reads game memory every 5 s; off = lock-on only)"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Find enemies in the background (for 'last hit'; reads game memory every 5 s; off = lock-on only). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "enemySearch", "Find enemies in the background (for 'last hit'; reads game memory every 5 s; off = lock-on only)")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Find enemies in the background (for 'last hit'; reads game memory every 5 s; off = lock-on only)  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "enemySearch", "Find enemies in the background (for 'last hit'; reads game memory every 5 s; off = lock-on only)") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>100</ID>
+              <Description>"Values (tick to show; live, read from the target)"</Description>
+              <Options moHideChildren="1"/>
+              <GroupHeader>1</GroupHeader>
+              <CheatEntries>
+                <CheatEntry>
+                  <ID>101</ID>
+                  <Description>"HP"</Description>
+                  <ShowAsSigned>1</ShowAsSigned>
+                  <VariableType>4 Bytes</VariableType>
+                  <Address>ds2pt_target+168</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>102</ID>
+                  <Description>"Min HP (floor)"</Description>
+                  <ShowAsSigned>1</ShowAsSigned>
+                  <VariableType>4 Bytes</VariableType>
+                  <Address>ds2pt_target+16C</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>103</ID>
+                  <Description>"Max HP"</Description>
+                  <ShowAsSigned>1</ShowAsSigned>
+                  <VariableType>4 Bytes</VariableType>
+                  <Address>ds2pt_target+170</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>104</ID>
+                  <Description>"Poise"</Description>
+                  <VariableType>Float</VariableType>
+                  <Address>ds2pt_target+218</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>105</ID>
+                  <Description>"Poise max"</Description>
+                  <VariableType>Float</VariableType>
+                  <Address>ds2pt_target+220</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>106</ID>
+                  <Description>"Stamina"</Description>
+                  <VariableType>Float</VariableType>
+                  <Address>ds2pt_target+1AC</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>107</ID>
+                  <Description>"Stamina max"</Description>
+                  <VariableType>Float</VariableType>
+                  <Address>ds2pt_target+1B4</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>108</ID>
+                  <Description>"Posture (community name)"</Description>
+                  <VariableType>Float</VariableType>
+                  <Address>ds2pt_target+1B8</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>109</ID>
+                  <Description>"Posture max"</Description>
+                  <VariableType>Float</VariableType>
+                  <Address>ds2pt_target+1C0</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>110</ID>
+                  <Description>"Last attack id (animation object +50)"</Description>
+                  <ShowAsSigned>1</ShowAsSigned>
+                  <VariableType>4 Bytes</VariableType>
+                  <Address>ds2pt_target_net+50</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>115</ID>
+                  <Description>"Last attack 50-56 (animation object +54; add 50)"</Description>
+                  <ShowAsSigned>1</ShowAsSigned>
+                  <VariableType>4 Bytes</VariableType>
+                  <Address>ds2pt_target_net+54</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>111</ID>
+                  <Description>"EnemyParam id"</Description>
+                  <ShowAsSigned>1</ShowAsSigned>
+                  <VariableType>4 Bytes</VariableType>
+                  <Address>ds2pt_target+28</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>112</ID>
+                  <Description>"Position X"</Description>
+                  <VariableType>Float</VariableType>
+                  <Address>ds2pt_target+90</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>113</ID>
+                  <Description>"Position Y (up)"</Description>
+                  <VariableType>Float</VariableType>
+                  <Address>ds2pt_target+94</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>114</ID>
+                  <Description>"Position Z"</Description>
+                  <VariableType>Float</VariableType>
+                  <Address>ds2pt_target+98</Address>
+                </CheatEntry>
+                <CheatEntry>
+                  <ID>120</ID>
+                  <Description>"Build-ups (tick to show)"</Description>
+                  <Options moHideChildren="1"/>
+                  <GroupHeader>1</GroupHeader>
+                  <CheatEntries>
+                    <CheatEntry>
+                      <ID>121</ID>
+                      <Description>"Poison"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+1C4</Address>
+                    </CheatEntry>
+                    <CheatEntry>
+                      <ID>122</ID>
+                      <Description>"Poison max"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+1CC</Address>
+                    </CheatEntry>
+                    <CheatEntry>
+                      <ID>123</ID>
+                      <Description>"Bleed"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+1D0</Address>
+                    </CheatEntry>
+                    <CheatEntry>
+                      <ID>124</ID>
+                      <Description>"Bleed max"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+1D8</Address>
+                    </CheatEntry>
+                    <CheatEntry>
+                      <ID>125</ID>
+                      <Description>"Curse"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+1E8</Address>
+                    </CheatEntry>
+                    <CheatEntry>
+                      <ID>126</ID>
+                      <Description>"Curse max"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+1F0</Address>
+                    </CheatEntry>
+                    <CheatEntry>
+                      <ID>127</ID>
+                      <Description>"Toxic"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+200</Address>
+                    </CheatEntry>
+                    <CheatEntry>
+                      <ID>128</ID>
+                      <Description>"Toxic max"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+208</Address>
+                    </CheatEntry>
+                    <CheatEntry>
+                      <ID>129</ID>
+                      <Description>"Petrify"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+20C</Address>
+                    </CheatEntry>
+                    <CheatEntry>
+                      <ID>130</ID>
+                      <Description>"Petrify max"</Description>
+                      <VariableType>Float</VariableType>
+                      <Address>ds2pt_target+214</Address>
+                    </CheatEntry>
+                  </CheatEntries>
+                </CheatEntry>
+              </CheatEntries>
+            </CheatEntry>
+          </CheatEntries>
+        </CheatEntry>
+        <CheatEntry>
+          <ID>70</ID>
+          <Description>"All enemies"</Description>
+          <GroupHeader>1</GroupHeader>
+          <CheatEntries>
+            <CheatEntry>
+              <ID>71</ID>
+              <Description>"Can't die (HP stops at 1)  [Num .]"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Can't die (HP stops at 1)  [Num .]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "enemiesNoDeath", "Can't die (HP stops at 1)  [Num .]")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Can't die (HP stops at 1)  [Num .]  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "enemiesNoDeath", "Can't die (HP stops at 1)  [Num .]") end
+</AssemblerScript>
+              <Hotkeys>
+                <Hotkey>
+                  <Action>Toggle Activation</Action>
+                  <Keys>
+                    <Key>110</Key>
+                  </Keys>
+                  <ID>0</ID>
+                </Hotkey>
+              </Hotkeys>
+            </CheatEntry>
+          </CheatEntries>
+        </CheatEntry>
+        <CheatEntry>
+          <ID>80</ID>
+          <Description>"Tools"</Description>
+          <GroupHeader>1</GroupHeader>
+          <CheatEntries>
+            <CheatEntry>
+              <ID>81</ID>
+              <Description>"Spoken feedback (says what each key did; off = a beep when something is not done)"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Spoken feedback (says what each key did; off = a beep when something is not done). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "speech", "Spoken feedback (says what each key did; off = a beep when something is not done)")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Spoken feedback (says what each key did; off = a beep when something is not done)  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "speech", "Spoken feedback (says what each key did; off = a beep when something is not done)") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>82</ID>
+              <Description>"Write diagnostics (a text file of what the table finds; lock on to an enemy first)"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Write diagnostics (a text file of what the table finds; lock on to an enemy first). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "diagnostics", "Write diagnostics (a text file of what the table finds; lock on to an enemy first)")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Write diagnostics (a text file of what the table finds; lock on to an enemy first)  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "diagnostics", "Write diagnostics (a text file of what the table finds; lock on to an enemy first)") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
+              <ID>83</ID>
+              <Description>"Open the table's folder (change log, positions, diagnostics)"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Open the table's folder (change log, positions, diagnostics). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "folder", "Open the table's folder (change log, positions, diagnostics)")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Open the table's folder (change log, positions, diagnostics)  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "folder", "Open the table's folder (change log, positions, diagnostics)") end
+</AssemblerScript>
+            </CheatEntry>
+          </CheatEntries>
+        </CheatEntry>
+      </CheatEntries>
+    </CheatEntry>
+  </CheatEntries>
+</CheatTable>

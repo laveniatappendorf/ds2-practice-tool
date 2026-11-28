@@ -1,0 +1,35 @@
+# Private repo of the DS2 Practice Tool (28 Nov 2026). Only source, tools, tests, docs and the small data files the
+# build needs go in. Before every commit the local pre-commit hook runs the Boss Arena's personal-information sweep
+# (tools\pisweep.py there) on the staged files; never commit with a hit.
+
+# Build outputs (rebuild: README "How it works")
+bin/
+obj/
+dll/*/target/
+app/
+
+# Runtime: loaded DLL copies, the DLLs' logs and probe captures (they hold local paths)
+dll/run/
+logs/
+test-logs/
+settings.json
+*.log
+*.dmp
+
+# The tracker (beads): its database and notes stay local
+.beads/
+
+# Mock-up frames: the full 2560 x 1440 renders are made again by tools\mock_move_label.py and
+# tools\label_preview.py; only the two small comparison sheets are kept
+mockups/move-label/*.png
+!mockups/move-label/compare_1to1.png
+!mockups/move-label/dll_output.png
+
+# Python / editors / OS
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+*.user
+Thumbs.db
+desktop.ini

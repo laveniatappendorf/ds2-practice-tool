@@ -1,0 +1,2 @@
+# Keep every file byte for byte (CRLF sources and docs stay as they are on disk)
+* -text

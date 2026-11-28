@@ -1,0 +1,277 @@
+<Window x:Class="DS2PracticeTool.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DS2 Practice Tool" Width="940" Height="720" MinWidth="700" MinHeight="480"
+        Background="#F4F4F4">
+    <DockPanel>
+        <!-- status line -->
+        <Border DockPanel.Dock="Top" Background="#2B2B2B" Padding="8,6">
+            <DockPanel>
+                <Ellipse x:Name="Dot" Width="12" Height="12" Fill="Gray" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="StatusText" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center"
+                           Text="looking for DarkSoulsII.exe ..." TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+        </Border>
+        <!-- messages -->
+        <GroupBox DockPanel.Dock="Bottom" Header="Messages" Height="150">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Top">
+                    <Button Content="Hotkeys..." Click="Hotkeys_Click"/>
+                    <Button Content="Write diagnostics" Click="Diag_Click"
+                            ToolTip="Writes what the pointer routes hold to logs\diag-*.txt (for the first live tests)"/>
+                    <Button Content="Open logs folder" Click="Logs_Click"/>
+                </StackPanel>
+                <ListBox x:Name="Messages" FontFamily="Consolas" FontSize="12" BorderThickness="0" Background="Transparent"/>
+            </DockPanel>
+        </GroupBox>
+        <ScrollViewer VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <!-- in-game view DLL -->
+                    <GroupBox Header="In-game view (hitboxes, hurtboxes, time)">
+                        <StackPanel>
+                            <TextBlock x:Name="ViewStatus" Style="{StaticResource Value}" Text="view DLL: not loaded" TextWrapping="Wrap"/>
+                            <WrapPanel>
+                                <Button x:Name="ViewLoad" Content="Load into the game" Click="ViewLoad_Click" IsEnabled="False"
+                                        ToolTip="Loads ds2pt_view.dll into the running game (1.0.3.0, offline only). It stays until the game closes; a new build needs a full game restart."/>
+                                <Button Content="Open view log" Click="ViewLog_Click" ToolTip="run\ds2pt_view.log next to this app: what the DLL did, and the shape dumps"/>
+                            </WrapPanel>
+                            <TextBlock Text="Show" Margin="2,6,2,0" FontWeight="SemiBold"/>
+                            <WrapPanel>
+                                <ToggleButton x:Name="ViewMode0" Content="Off" Tag="0" Click="ViewMode_Click"/>
+                                <ToggleButton x:Name="ViewMode1" Content="Attack hitboxes" Tag="1" Click="ViewMode_Click"/>
+                                <ToggleButton x:Name="ViewMode2" Content="+ my hurtbox" Tag="2" Click="ViewMode_Click"/>
+                                <ToggleButton x:Name="ViewMode3" Content="+ everyone's" Tag="3" Click="ViewMode_Click"/>
+                            </WrapPanel>
+                            <WrapPanel>
+                                <ToggleButton x:Name="ViewContact" Content="Contact layer" Tag="1" Click="ViewLayer_Click"
+                                             ToolTip="Where the physics has the shapes this frame: red touching cyan here = damage on this frame (live-checked 11 Nov)"/>
+                                <ToggleButton x:Name="ViewDrawn" Content="Drawn layer" Tag="0" Click="ViewLayer_Click"
+                                             ToolTip="DebugManager's picture: hitboxes where the weapon is on screen (one frame ahead of what is tested)"/>
+                                <CheckBox x:Name="ViewRagdoll" Content="Also ragdolls" Margin="4" Click="ViewParts_Click"
+                                          ToolTip="Blue: the player's and human NPCs' ragdoll. Attacks pass through it; the hit model is the hurtbox."/>
+                                <CheckBox x:Name="HideChars" Content="Hide character models" Margin="4" Click="Toggle" Tag="HideCharacters"
+                                          ToolTip="The game's own developer switch for drawing characters (the one DebugManager's 'Disable character drawing' uses): only the shapes show. Undone when this window closes."/>
+                            </WrapPanel>
+                            <WrapPanel>
+                                <TextBlock Text="Lines" VerticalAlignment="Center" Margin="2,2,4,2"/>
+                                <ToggleButton x:Name="ViewLines1" Content="Thin" Tag="1" Click="ViewLines_Click"/>
+                                <ToggleButton x:Name="ViewLines2" Content="Medium" Tag="2" Click="ViewLines_Click"
+                                              ToolTip="Each line drawn again about a pixel to each side (view DLL 0.10)"/>
+                                <ToggleButton x:Name="ViewLines3" Content="Thick" Tag="3" Click="ViewLines_Click"
+                                              ToolTip="Two pixels to each side. With very many shapes on screen, the hurtboxes go back to thin first"/>
+                            </WrapPanel>
+                            <TextBlock Text="Time" Margin="2,6,2,0" FontWeight="SemiBold"/>
+                            <WrapPanel>
+                                <Button x:Name="ViewPauseButton" Content="Pause" Click="Act" Tag="ViewPause"/>
+                                <Button Content="+1 frame" Click="Act" Tag="ViewFrame" ToolTip="One game frame on (pauses first)"/>
+                                <Button Content="+5 frames" Click="ViewFrames_Click" Tag="5"/>
+                                <TextBlock Text="Speed" VerticalAlignment="Center" Margin="8,2,2,2"/>
+                                <ToggleButton x:Name="ViewSpeed100" Content="100 %" Tag="100" Click="ViewSpeed_Click"/>
+                                <ToggleButton x:Name="ViewSpeed50" Content="50" Tag="50" Click="ViewSpeed_Click"/>
+                                <ToggleButton x:Name="ViewSpeed25" Content="25" Tag="25" Click="ViewSpeed_Click"/>
+                                <ToggleButton x:Name="ViewSpeed12" Content="12" Tag="12" Click="ViewSpeed_Click"/>
+                            </WrapPanel>
+                            <WrapPanel>
+                                <Button Content="Write this frame's shapes to the log" Click="Act" Tag="ViewDump"
+                                        ToolTip="Every hitbox (both layers), every nearby hit model, and each hitbox's gap to each character, written to the view log. Best on a paused frame."/>
+                            </WrapPanel>
+                            <TextBlock x:Name="ViewCounts" Style="{StaticResource Value}" FontSize="11" Text="" TextWrapping="Wrap"/>
+                            <CheckBox x:Name="ViewKeys" Content="This window reads the view keys (rebind them in Hotkeys...)" Margin="2,4" Click="Settings_Changed"
+                                      ToolTip="Off: the DLL reads its own fixed keys (F11, F1, F2, F3, F10) as when no window is open"/>
+                        </StackPanel>
+                    </GroupBox>
+                    <!-- player -->
+                    <GroupBox Header="Player">
+                        <StackPanel>
+                            <TextBlock x:Name="PlayerText" Style="{StaticResource Value}" Text="-"/>
+                            <WrapPanel>
+                                <Button Content="Full HP" Click="Act" Tag="PlayerFullHp"/>
+                                <Button Content="1 HP" Click="Act" Tag="PlayerOneHp"/>
+                                <Button Content="Die" Click="Act" Tag="PlayerDie"/>
+                                <CheckBox x:Name="PlayerNoDeath" Content="Can't die" Margin="8,4" VerticalAlignment="Center"
+                                          Click="Toggle" Tag="PlayerNoDeath"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </GroupBox>
+                    <!-- position -->
+                    <GroupBox Header="Position">
+                        <StackPanel>
+                            <TextBlock x:Name="PosText" Style="{StaticResource Value}" Text="-"/>
+                            <Grid Margin="0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition/><RowDefinition/><RowDefinition/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="Slot 1" VerticalAlignment="Center" Margin="2,0,6,0"/>
+                                <Button Grid.Column="1" Content="Save" Click="Act" Tag="SavePos1"/>
+                                <Button Grid.Column="2" Content="Restore" Click="Act" Tag="LoadPos1"/>
+                                <TextBlock Grid.Row="1" Text="Slot 2" VerticalAlignment="Center" Margin="2,0,6,0"/>
+                                <Button Grid.Row="1" Grid.Column="1" Content="Save" Click="Act" Tag="SavePos2"/>
+                                <Button Grid.Row="1" Grid.Column="2" Content="Restore" Click="Act" Tag="LoadPos2"/>
+                                <TextBlock Grid.Row="2" Text="Slot 3" VerticalAlignment="Center" Margin="2,0,6,0"/>
+                                <Button Grid.Row="2" Grid.Column="1" Content="Save" Click="Act" Tag="SavePos3"/>
+                                <Button Grid.Row="2" Grid.Column="2" Content="Restore" Click="Act" Tag="LoadPos3"/>
+                            </Grid>
+                            <WrapPanel>
+                                <CheckBox x:Name="RestoreState" Content="Restore HP and stamina too" Margin="2,4" Click="Settings_Changed"
+                                          ToolTip="A restore also puts back the HP and stamina you had when the position was saved (positions saved from now on)"/>
+                                <CheckBox x:Name="RestoreCamera" Content="Restore camera too (experimental)" Margin="8,4" Click="Settings_Changed"
+                                          ToolTip="A restore also puts the camera back where it was. The camera's address is not confirmed in the game yet; the tool only uses it when it reads as a point near you"/>
+                            </WrapPanel>
+                            <TextBlock Text="Named spots" Margin="2,6,2,0" FontWeight="SemiBold"/>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="Save as" Click="SaveNamed_Click"/>
+                                <TextBox x:Name="SpotName" Margin="2" VerticalContentAlignment="Center"/>
+                            </DockPanel>
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right">
+                                    <Button Content="Go" Click="LoadNamed_Click"/>
+                                    <Button Content="Delete" Click="DeleteNamed_Click"/>
+                                </StackPanel>
+                                <ListBox x:Name="Spots" Height="70" Margin="2" MouseDoubleClick="LoadNamed_Click"/>
+                            </DockPanel>
+                            <DockPanel Margin="2,6,2,0">
+                                <Button DockPanel.Dock="Right" Content="Undo last move" Click="Act" Tag="UndoMove"
+                                        ToolTip="Back to where you stood before the last nudge, restore or go to spot (up to 30 steps back)"/>
+                                <TextBlock Text="Nudge" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                                    <Button Grid.Column="1" Content="Forward" Click="Act" Tag="NudgeForward"/>
+                                    <Button Grid.Row="1" Content="Left" Click="Act" Tag="NudgeLeft"/>
+                                    <Button Grid.Row="1" Grid.Column="1" Content="Back" Click="Act" Tag="NudgeBack"/>
+                                    <Button Grid.Row="1" Grid.Column="2" Content="Right" Click="Act" Tag="NudgeRight"/>
+                                </Grid>
+                                <StackPanel Margin="8,0,0,0">
+                                    <Button Content="Up" Click="Act" Tag="NudgeUp"/>
+                                    <Button Content="Down" Click="Act" Tag="NudgeDown"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <WrapPanel Margin="0,2">
+                                <TextBlock Text="Step (m)" VerticalAlignment="Center" Margin="2"/>
+                                <TextBox x:Name="NudgeStep" Width="40" Margin="2" LostFocus="Settings_Changed"/>
+                                <TextBlock Text="Up / down (m)" VerticalAlignment="Center" Margin="8,2,2,2"/>
+                                <TextBox x:Name="NudgeVertical" Width="40" Margin="2" LostFocus="Settings_Changed"/>
+                                <TextBlock Text="Lift (m)" VerticalAlignment="Center" Margin="8,2,2,2"/>
+                                <TextBox x:Name="NudgeLift" Width="40" Margin="2" LostFocus="Settings_Changed"
+                                         ToolTip="Sideways nudges put you this much higher, so a floor that rises under the new spot can't swallow you (0 to 2)"/>
+                                <CheckBox x:Name="FlipForward" Content="Flip forward" Margin="8,4" Click="Settings_Changed"/>
+                                <CheckBox x:Name="FlipRight" Content="Flip left / right" Margin="4,4" Click="Settings_Changed"/>
+                                <CheckBox x:Name="CatchFalls" Content="Catch falls through the map" Margin="8,4" Click="Settings_Changed"
+                                          ToolTip="Within 5 s of any move, a drop of more than 5 m puts you back where you stood before the move"/>
+                            </WrapPanel>
+                            <WrapPanel>
+                                <CheckBox x:Name="NoGravity" Content="No gravity" Margin="2,4" Click="Toggle" Tag="NoGravity"
+                                          ToolTip="You stay at the height you are put at: nudge up and down freely. From DS2S-META"/>
+                                <CheckBox x:Name="NoCollision" Content="No collision (through walls)" Margin="8,4" Click="Toggle" Tag="NoCollision"
+                                          ToolTip="Walk and nudge through walls and floors; with no gravity, a fly mode. From DS2S-META"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </GroupBox>
+                </StackPanel>
+                <StackPanel Grid.Column="1">
+                    <!-- target -->
+                    <GroupBox Header="Target (lock on, or the last enemy you hit)">
+                        <StackPanel>
+                            <TextBlock x:Name="TargetName" FontWeight="SemiBold" Margin="2" Text="no target" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="TargetText" Style="{StaticResource Value}" Text="" TextWrapping="Wrap"/>
+                            <WrapPanel>
+                                <Button Content="Kill" Click="Act" Tag="TargetKill"/>
+                                <Button Content="1 HP" Click="Act" Tag="TargetOneHp"/>
+                                <Button Content="Full HP" Click="Act" Tag="TargetFullHp"/>
+                                <CheckBox x:Name="TargetFreeze" Content="Freeze HP" Margin="8,4" VerticalAlignment="Center" Click="Toggle" Tag="TargetFreezeHp"/>
+                                <CheckBox x:Name="TargetNoDeath" Content="Can't die" Margin="4,4" VerticalAlignment="Center" Click="Toggle" Tag="TargetNoDeath"/>
+                            </WrapPanel>
+                            <TextBlock Text="Pick a move" Margin="2,8,2,0" FontWeight="SemiBold"/>
+                            <TextBlock TextWrapping="Wrap" Margin="2" Foreground="#555" FontSize="11"
+                                       Text="Choose one of the target's attacks and switch &quot;Always use this one&quot; on: from then on, whenever the target starts an attack it uses the one you picked, with no waiting for it to come up. The enemy still walks and closes in between attacks as its own script says."/>
+                            <ComboBox x:Name="MovePick" Margin="2" SelectionChanged="MovePick_Changed"
+                                      ToolTip="Every attack this enemy can be asked for. '(unused)' means its own AI never asks for it."/>
+                            <TextBlock x:Name="MoveDetail" Style="{StaticResource Value}" FontSize="11" Text="" TextWrapping="Wrap"/>
+                            <WrapPanel>
+                                <CheckBox x:Name="ForceSelected" Content="Always use this one" Margin="2,4" VerticalAlignment="Center"
+                                          Click="Toggle" Tag="ForceSelectedAttack"/>
+                                <Button Content="&lt; Previous" Click="Act" Tag="ForcePrevAttack"/>
+                                <Button Content="Next &gt;" Click="Act" Tag="ForceNextAttack"
+                                        ToolTip="Step to the next attack in the list and force that one: for recording a boss's moves one after another"/>
+                                <Button Content="Attack now" Click="Act" Tag="AttackNow" Background="#FFF0D0"
+                                        ToolTip="EXPERIMENTAL, never tested live: writes the attack request the AI itself writes, so the enemy starts the picked move without waiting for its script to decide. It may do nothing, or play at the wrong distance."/>
+                            </WrapPanel>
+                            <DockPanel Margin="2,4,2,0">
+                                <Button DockPanel.Dock="Right" Content="Save name" Click="RenameMove_Click"
+                                        ToolTip="Saves this name for the picked attack in move-names.json, next to the tool. It then shows in the list for every enemy sharing this model. An empty box takes your name off again."/>
+                                <TextBox x:Name="MoveName" Margin="2" VerticalContentAlignment="Center"
+                                         ToolTip="What to call the picked move, e.g. Overhead smash"/>
+                            </DockPanel>
+
+                            <TextBlock Text="Move name on screen" Margin="2,8,2,0" FontWeight="SemiBold"/>
+                            <TextBlock TextWrapping="Wrap" Margin="2" Foreground="#555" FontSize="11"
+                                       Text="Shows the target's last attack in the game as &quot;Move 13 - your name for it&quot; (the name you save above). Needs the in-game view loaded (view DLL 0.12). It changes when the target starts a different attack; the same attack twice in a row keeps the same text."/>
+                            <WrapPanel>
+                                <CheckBox x:Name="LabelOn" Content="Show it" Margin="2,4" VerticalAlignment="Center" Click="Label_Changed"/>
+                                <ComboBox x:Name="LabelPlace" Width="130" Margin="4,2" SelectionChanged="Label_Changed" ToolTip="Where the name goes">
+                                    <ComboBoxItem Content="Above the target"/>
+                                    <ComboBoxItem Content="Top of the screen"/>
+                                </ComboBox>
+                                <ComboBox x:Name="LabelStyle" Width="140" Margin="4,2" SelectionChanged="Label_Changed" ToolTip="How the letters are drawn">
+                                    <ComboBoxItem Content="White, black edge"/>
+                                    <ComboBoxItem Content="White, thick"/>
+                                    <ComboBoxItem Content="White, thin"/>
+                                </ComboBox>
+                                <ComboBox x:Name="LabelSize" Width="90" Margin="4,2" SelectionChanged="Label_Changed" ToolTip="Height of the capitals">
+                                    <ComboBoxItem Content="Small" Tag="15"/>
+                                    <ComboBoxItem Content="Medium" Tag="19"/>
+                                    <ComboBoxItem Content="Large" Tag="25"/>
+                                    <ComboBoxItem Content="Huge" Tag="34"/>
+                                </ComboBox>
+                            </WrapPanel>
+                            <CheckBox x:Name="LabelDrafts" Content="Use the draft names for moves I haven't named" Margin="2,4" Click="Label_Changed"
+                                      ToolTip="The drafts come from the boss clip sheet and have not been checked. Off: an unnamed move shows as just &quot;Move 13&quot;."/>
+                            <TextBlock x:Name="LabelStatus" Style="{StaticResource Value}" FontSize="11" Text="" TextWrapping="Wrap"/>
+
+                            <TextBlock Text="Repeat attack" Margin="2,8,2,0" FontWeight="SemiBold"/>
+                            <TextBlock TextWrapping="Wrap" Margin="2" Foreground="#555" FontSize="11"
+                                       Text="The other way round: wait for the attack you want, then switch this on to keep getting that one. Side steps are left alone (ids below)."/>
+                            <WrapPanel>
+                                <CheckBox x:Name="RepeatTarget" Content="Repeat the target's last attack" Margin="2,4" Click="Toggle" Tag="RepeatTargetAttack"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="RepeatText" Style="{StaticResource Value}" Text="" TextWrapping="Wrap"/>
+                            <WrapPanel>
+                                <TextBlock Text="Never replace attack ids" VerticalAlignment="Center" Margin="2"/>
+                                <TextBox x:Name="Excluded" Width="90" Margin="2" LostFocus="Settings_Changed" ToolTip="comma-separated, 0-63"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </GroupBox>
+                    <!-- all enemies -->
+                    <GroupBox Header="All enemies">
+                        <StackPanel>
+                            <TextBlock x:Name="EnemiesText" Style="{StaticResource Value}" Text="-"/>
+                            <CheckBox x:Name="EnemiesNoDeath" Content="Enemies can't die" Margin="2,4" Click="Toggle" Tag="EnemiesNoDeath"/>
+                            <CheckBox x:Name="AiOff" Content="AI off (enemies stand still)" Margin="2,4" Click="Toggle" Tag="DisableAi"
+                                      ToolTip="Switches every enemy's AI off, e.g. to study a boss's hurtbox or set up a spot. From DS2S-META"/>
+                            <CheckBox x:Name="RepeatAll" Content="Every enemy repeats its own last attack" Margin="2,4" Click="Toggle" Tag="RepeatAllAttacks"/>
+                        </StackPanel>
+                    </GroupBox>
+                    <GroupBox Header="Window and hotkeys">
+                        <StackPanel>
+                            <CheckBox x:Name="OnTop" Content="Keep this window on top" Margin="2,4" Click="Settings_Changed"/>
+                            <CheckBox x:Name="FocusOnly" Content="Only while the game (or this tool) is in front" Margin="2,4" Click="Settings_Changed"/>
+                            <TextBlock x:Name="HotkeyText" Style="{StaticResource Value}" FontSize="11" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </GroupBox>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

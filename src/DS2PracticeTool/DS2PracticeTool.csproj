@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>DS2PracticeTool</AssemblyName>
+    <RootNamespace>DS2PracticeTool</RootNamespace>
+    <Version>0.1.0</Version>
+    <Product>DS2 Practice Tool</Product>
+    <Description>Practice tool for Dark Souls II: Scholar of the First Sin (Steam 1.0.3.0), offline only.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DS2PracticeTool.Core\DS2PracticeTool.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\enemy-names.json" Condition="Exists('..\..\enemy-names.json')" Link="enemy-names.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- the move picker's list (tools\make_moves.py). move-names.json is NOT copied in: it is written next to the
+         built exe and holds the names typed in the window, which a build must never overwrite. -->
+    <None Include="..\..\moves.json" Condition="Exists('..\..\moves.json')" Link="moves.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- the in-game view DLL; build it first (cargo build, release, offline, in dll\view) -->
+    <None Include="..\..\dll\view\target\x86_64-pc-windows-msvc\release\ds2pt_view.dll"
+          Condition="Exists('..\..\dll\view\target\x86_64-pc-windows-msvc\release\ds2pt_view.dll')"
+          Link="ds2pt_view.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
