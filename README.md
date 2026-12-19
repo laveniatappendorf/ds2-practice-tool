@@ -53,6 +53,7 @@ character models). **Keep this window on top** is in the "Window and hotkeys" bo
 | Time | One game frame on | F2 |
 | Time | Slow motion 50 / 25 / 12 % / full | F3 |
 | Player | Full HP / 1 HP / die | window only |
+| Player | Red Tearstone range: HP to 29 % of max, where the tearstone rings work (30 % and below). Uses the lower of max HP and the hollowing cap. The percentage is `TearstonePercent` in `settings.json` (1 to 30) | window only (bind one in Hotkeys...) |
 | Player | Can't die (HP stops at 1) | Ctrl+F7 |
 | Position | Save and restore 3 quick slots | Ctrl+F5 save, Ctrl+F6 restore (slot 1) |
 | Position | Named spots (save, go, delete) | window only |
@@ -174,7 +175,7 @@ Engine's chain-load), the window finds it and connects by itself.
 - `tools\make_moves.py`: builds `moves.json`, the move picker's list - every attack each enemy can be asked for,
   with its animation, whether its own AI ever asks for it, whether the animation network routes it, and the draft
   name from the boss clip sheet. It reads two files already built elsewhere in the project:
-  `DS2 Scholar PC\findings\unused_attacks_pc.tsv` and `DS2 Boss Move Renders\DS2 Boss Move Clips\DS2 boss moves.xlsx`.
+  `Research\DS2 Scholar PC\findings\unused_attacks_pc.tsv` and `DS2 Boss Move Renders\DS2 Boss Move Clips\DS2 boss moves.xlsx`.
   It never touches `move-names.json`, which holds the names typed in the window; that file is not copied by a build
   either, so neither a rebuild nor a regenerated `moves.json` can overwrite them.
 

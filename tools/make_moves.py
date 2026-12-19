@@ -2,7 +2,7 @@ r"""make_moves.py - builds ..\moves.json: for every enemy, the attack ids the "f
 with what we know about each one (2026-11-20, for the move picker in the target panel).
 
 Sources, both already built:
-  * E:\DS2\DS2 Scholar PC\findings\unused_attacks_pc.tsv (tools\unused_attacks_pc.py, PC rows): per spawn kind,
+  * E:\DS2\Research\DS2 Scholar PC\findings\unused_attacks_pc.tsv (tools\unused_attacks_pc.py, PC rows): per spawn kind,
     every attack set up in the enemy's behaviour rows, whether the AI ever requests it, whether the animation
     network routes it, its animation name, and the ids the scripts request (combos included).
   * E:\DS2\DS2 Boss Move Renders\DS2 Boss Move Clips\DS2 boss moves.xlsx (Moves tab): the draft move names
@@ -20,7 +20,7 @@ import csv, json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-TSV = r"E:\DS2\DS2 Scholar PC\findings\unused_attacks_pc.tsv"
+TSV = r"E:\DS2\Research\DS2 Scholar PC\findings\unused_attacks_pc.tsv"
 XLSX = r"E:\DS2\DS2 Boss Move Renders\DS2 Boss Move Clips\DS2 boss moves.xlsx"
 OUT = os.path.join(ROOT, "moves.json")
 NAMES = os.path.join(ROOT, "move-names.json")

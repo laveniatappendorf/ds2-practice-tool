@@ -145,6 +145,19 @@ using (var eng = new Engine(settings, () => w.M, _ => new OfflineGate.Result(gat
     Check(WaitFor(() => w.I32(w.Pc + Game.MinHpOff) == -99999), "player can't die off: min HP back to -99999");
     eng.Do(ActionId.PlayerOneHp);
     Check(WaitFor(() => w.I32(w.Pc + Game.HpOff) == 1), "player 1 HP");
+    eng.Do(ActionId.PlayerRedTearstone);
+    Check(WaitFor(() => w.I32(w.Pc + Game.HpOff) == 203), $"Red Tearstone: 29 % of 700 = 203 ({w.I32(w.Pc + Game.HpOff)})");
+    w.M.PokeI32(w.Pc + Game.CapHpOff, 500);
+    eng.Do(ActionId.PlayerRedTearstone);
+    Check(WaitFor(() => w.I32(w.Pc + Game.HpOff) == 145), $"Red Tearstone: a lower cap wins, 29 % of 500 = 145 ({w.I32(w.Pc + Game.HpOff)})");
+    w.M.PokeI32(w.Pc + Game.CapHpOff, 700); w.M.PokeI32(w.Pc + Game.MaxHpOff, 400);
+    eng.Do(ActionId.PlayerRedTearstone);
+    Check(WaitFor(() => w.I32(w.Pc + Game.HpOff) == 116), $"Red Tearstone: a lower max wins, 29 % of 400 = 116 ({w.I32(w.Pc + Game.HpOff)})");
+    w.M.PokeI32(w.Pc + Game.MaxHpOff, 700);
+    settings.TearstonePercent = 80;
+    eng.Do(ActionId.PlayerRedTearstone);
+    Check(WaitFor(() => w.I32(w.Pc + Game.HpOff) == 210), $"Red Tearstone: a setting over 30 is held at 30 % = 210 ({w.I32(w.Pc + Game.HpOff)})");
+    settings.TearstonePercent = 29;
     eng.Do(ActionId.PlayerFullHp);
     Check(WaitFor(() => w.I32(w.Pc + Game.HpOff) == 700), "player full HP (cap)");
 

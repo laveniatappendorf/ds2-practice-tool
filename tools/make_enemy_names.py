@@ -4,7 +4,7 @@ bosses.json boss names on top (they name the fight's EnemyParam rows).
 Run: uv run --no-project --python 3.12 --with openpyxl python -I tools\make_enemy_names.py"""
 import json, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
-src = open(r"E:\DS2\DS2 Scholar PC\tools\placements_pc.py", encoding="utf-8").read()
+src = open(r"E:\DS2\Research\DS2 Scholar PC\tools\placements_pc.py", encoding="utf-8").read()
 SHEET = eval(re.search(r"^SHEET\s*=\s*(.+)$", src, re.M).group(1))
 import openpyxl
 names = {}

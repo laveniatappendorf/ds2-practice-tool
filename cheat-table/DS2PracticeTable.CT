@@ -11,7 +11,7 @@ if syntaxcheck then return end
 [ENABLE]
 -- ======================================================================================== DS2 Practice Table: core
 -- Dark Souls II: Scholar of the First Sin, Steam PC 1.0.3.0 (DarkSoulsII.exe, image size 0x1D76000).
--- Built by tools\ce_practice.py on 2026-11-11 (table version 0.2.4-dev). Source: table\core.lua.
+-- Built by tools\ce_practice.py on 2026-11-28 (table version 0.2.4-dev). Source: table\core.lua.
 -- The shared part every entry under "DS2 Practice Table" uses:
 --  * finds the game, checks its version, and checks the class (MSVC RTTI) of every object before using it
 --  * the offline rule: changes only while Steam is in Offline Mode and the game has no network connection outside
@@ -913,6 +913,29 @@ end
 
 P.entries.playerFullHp = {kind = "action", run = function() return playerHp("full", "player full HP") end}
 P.entries.playerOneHp = {kind = "action", run = function() return playerHp(1, "player 1 HP") end}
+
+-- Red Tearstone range: HP to 29 % of the lower of max HP (+170) and the cap (+174), read over a few frames, so the
+-- tearstone rings' "30 % HP or below" gate passes whichever of the two the game divides by. The sources are in the
+-- app's Engine.PlayerTearstoneHp (PS3 Scholar's gate divides HP by the fourth HP field; on PC the cap was seen to
+-- change within a minute in one live log).
+P.TEARSTONE_PERCENT = 29
+P.entries.playerRedTearstone = {kind = "action", run = function()
+  local pc, why = P.inGamePc(); if not pc then return nil, why end
+  local low, max, cap
+  for k = 1, 4 do
+    if k &gt; 1 then sleep(15) end
+    max, cap = P.i32(pc + P.OFF.maxHp), P.i32(pc + P.OFF.capHp)
+    for _, v in ipairs({max or 0, cap or 0}) do
+      if v &gt; 0 and (not low or v &lt; low) then low = v end
+    end
+  end
+  if not low then return nil, "max HP not readable" end
+  local hp = math.max(1, math.floor(low * P.TEARSTONE_PERCENT / 100))
+  local ok, err = P.write("i32", pc + P.OFF.hp, hp, string.format(
+    "player HP %d = %d %% of %d (Red Tearstone range; max %s, cap %s)", hp, P.TEARSTONE_PERCENT, low, tostring(max), tostring(cap)))
+  if not ok then return nil, err end
+  return string.format("player HP %d, Red Tearstone range", hp)
+end}
 P.entries.playerDie = {kind = "action", run = function()
   local pc, why = P.inGamePc(); if not pc then return nil, why end
   local ok, err = needOffline(); if not ok then return nil, err end
@@ -2171,7 +2194,7 @@ memrec.Description = "DS2 Practice Table 0.2.4-dev (tick to start: game at the t
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Can't die (HP stops at 1, you still take hits)  [Num /]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Can't die (HP stops at 1, you still take hits)  [Num /]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "playerNoDeath", "Can't die (HP stops at 1, you still take hits)  [Num /]")
 else
@@ -2201,7 +2224,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "playerNoDeath", "Can't 
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Full HP  [Num 1]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Full HP  [Num 1]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "playerFullHp", "Full HP  [Num 1]")
 else
@@ -2231,7 +2254,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "playerFullHp", "Full HP
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: 1 HP. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: 1 HP. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "playerOneHp", "1 HP")
 else
@@ -2246,13 +2269,34 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "playerOneHp", "1 HP") e
 </AssemblerScript>
             </CheatEntry>
             <CheatEntry>
+              <ID>15</ID>
+              <Description>"Red Tearstone range (HP to 29 % of max)"</Description>
+              <VariableType>Auto Assembler Script</VariableType>
+              <AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+-- DS2 Practice Table: Red Tearstone range (HP to 29 % of max). Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
+if DS2PT and DS2PT.on and DS2PT.entryOn then
+  DS2PT.entryOn(memrec, "playerRedTearstone", "Red Tearstone range (HP to 29 % of max)")
+else
+  local m = memrec                             -- Cheat Engine sets memrec only while this script runs
+  m.Description = "Red Tearstone range (HP to 29 % of max)  [tick 'DS2 Practice Table' first]"
+  beep()
+  createTimer(100, function() m.Active = false end)
+end
+
+[DISABLE]
+if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "playerRedTearstone", "Red Tearstone range (HP to 29 % of max)") end
+</AssemblerScript>
+            </CheatEntry>
+            <CheatEntry>
               <ID>14</ID>
               <Description>"Die"</Description>
               <VariableType>Auto Assembler Script</VariableType>
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Die. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Die. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "playerDie", "Die")
 else
@@ -2280,7 +2324,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "playerDie", "Die") end
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Save position 1  [Num 7]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Save position 1  [Num 7]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "save1", "Save position 1  [Num 7]")
 else
@@ -2310,7 +2354,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "save1", "Save position 
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Restore position 1  [Num 9]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Restore position 1  [Num 9]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "load1", "Restore position 1  [Num 9]")
 else
@@ -2340,7 +2384,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "load1", "Restore positi
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Save position 2. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Save position 2. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "save2", "Save position 2")
 else
@@ -2361,7 +2405,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "save2", "Save position 
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Restore position 2. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Restore position 2. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "load2", "Restore position 2")
 else
@@ -2382,7 +2426,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "load2", "Restore positi
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Save position 3. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Save position 3. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "save3", "Save position 3")
 else
@@ -2403,7 +2447,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "save3", "Save position 
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Restore position 3. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Restore position 3. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "load3", "Restore position 3")
 else
@@ -2424,7 +2468,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "load3", "Restore positi
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Nudge forward 1 m  [Num 8]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Nudge forward 1 m  [Num 8]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "nudge_forward", "Nudge forward 1 m  [Num 8]")
 else
@@ -2454,7 +2498,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_forward", "Nudge 
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Nudge back 1 m  [Num 2]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Nudge back 1 m  [Num 2]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "nudge_back", "Nudge back 1 m  [Num 2]")
 else
@@ -2484,7 +2528,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_back", "Nudge bac
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Nudge left 1 m  [Num 4]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Nudge left 1 m  [Num 4]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "nudge_left", "Nudge left 1 m  [Num 4]")
 else
@@ -2514,7 +2558,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_left", "Nudge lef
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Nudge right 1 m  [Num 6]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Nudge right 1 m  [Num 6]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "nudge_right", "Nudge right 1 m  [Num 6]")
 else
@@ -2544,7 +2588,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_right", "Nudge ri
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Nudge up 1 m  [Num +]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Nudge up 1 m  [Num +]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "nudge_up", "Nudge up 1 m  [Num +]")
 else
@@ -2574,7 +2618,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_up", "Nudge up 1 
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Nudge down 1 m  [Num -]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Nudge down 1 m  [Num -]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "nudge_down", "Nudge down 1 m  [Num -]")
 else
@@ -2604,7 +2648,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "nudge_down", "Nudge dow
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Undo last move (nudge, restore or spot; up to 30 back)  [Num 5]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Undo last move (nudge, restore or spot; up to 30 back)  [Num 5]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "undoMove", "Undo last move (nudge, restore or spot; up to 30 back)  [Num 5]")
 else
@@ -2634,7 +2678,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "undoMove", "Undo last m
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Save a named spot.... Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Save a named spot.... Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "saveSpot", "Save a named spot...")
 else
@@ -2655,7 +2699,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "saveSpot", "Save a name
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Go to a named spot.... Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Go to a named spot.... Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "goSpot", "Go to a named spot...")
 else
@@ -2676,7 +2720,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "goSpot", "Go to a named
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Delete a named spot.... Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Delete a named spot.... Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "deleteSpot", "Delete a named spot...")
 else
@@ -2697,7 +2741,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "deleteSpot", "Delete a 
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Nudge setting: flip forward / back (tick if Num 8 moves you backwards). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Nudge setting: flip forward / back (tick if Num 8 moves you backwards). Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "flipForward", "Nudge setting: flip forward / back (tick if Num 8 moves you backwards)")
 else
@@ -2718,7 +2762,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "flipForward", "Nudge se
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Nudge setting: flip left / right (tick if Num 4 moves you right). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Nudge setting: flip left / right (tick if Num 4 moves you right). Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "flipRight", "Nudge setting: flip left / right (tick if Num 4 moves you right)")
 else
@@ -2739,7 +2783,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "flipRight", "Nudge sett
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Nudge setting: don't catch falls (off: a drop of over 5 m within 5 s of a move puts you back). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Nudge setting: don't catch falls (off: a drop of over 5 m within 5 s of a move puts you back). Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "noFallCatch", "Nudge setting: don't catch falls (off: a drop of over 5 m within 5 s of a move puts you back)")
 else
@@ -2767,7 +2811,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "noFallCatch", "Nudge se
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Kill  [Num 0]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Kill  [Num 0]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "targetKill", "Kill  [Num 0]")
 else
@@ -2797,7 +2841,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetKill", "Kill  [Nu
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: 1 HP  [Num 3]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: 1 HP  [Num 3]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "targetOneHp", "1 HP  [Num 3]")
 else
@@ -2827,7 +2871,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetOneHp", "1 HP  [N
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Full HP. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Full HP. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "targetFullHp", "Full HP")
 else
@@ -2848,7 +2892,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetFullHp", "Full HP
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Freeze HP (again: unfreeze)  [Num *]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Freeze HP (again: unfreeze)  [Num *]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "targetFreeze", "Freeze HP (again: unfreeze)  [Num *]")
 else
@@ -2878,7 +2922,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetFreeze", "Freeze 
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Can't die (again: can die). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Can't die (again: can die). Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "targetNoDeath", "Can't die (again: can die)")
 else
@@ -2899,7 +2943,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "targetNoDeath", "Can't 
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Find enemies in the background (for 'last hit'; reads game memory every 5 s; off = lock-on only). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Find enemies in the background (for 'last hit'; reads game memory every 5 s; off = lock-on only). Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "enemySearch", "Find enemies in the background (for 'last hit'; reads game memory every 5 s; off = lock-on only)")
 else
@@ -3099,7 +3143,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "enemySearch", "Find ene
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Can't die (HP stops at 1)  [Num .]. Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Can't die (HP stops at 1)  [Num .]. Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "enemiesNoDeath", "Can't die (HP stops at 1)  [Num .]")
 else
@@ -3136,7 +3180,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "enemiesNoDeath", "Can't
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Spoken feedback (says what each key did; off = a beep when something is not done). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Spoken feedback (says what each key did; off = a beep when something is not done). Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "speech", "Spoken feedback (says what each key did; off = a beep when something is not done)")
 else
@@ -3157,7 +3201,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "speech", "Spoken feedba
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Write diagnostics (a text file of what the table finds; lock on to an enemy first). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Write diagnostics (a text file of what the table finds; lock on to an enemy first). Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "diagnostics", "Write diagnostics (a text file of what the table finds; lock on to an enemy first)")
 else
@@ -3178,7 +3222,7 @@ if DS2PT and DS2PT.entryOff then DS2PT.entryOff(memrec, "diagnostics", "Write di
               <AssemblerScript>{$lua}
 if syntaxcheck then return end
 [ENABLE]
--- DS2 Practice Table: Open the table's folder (change log, positions, diagnostics). Built by tools\ce_practice.py on 2026-11-11; the code is in the master entry.
+-- DS2 Practice Table: Open the table's folder (change log, positions, diagnostics). Built by tools\ce_practice.py on 2026-11-28; the code is in the master entry.
 if DS2PT and DS2PT.on and DS2PT.entryOn then
   DS2PT.entryOn(memrec, "folder", "Open the table's folder (change log, positions, diagnostics)")
 else

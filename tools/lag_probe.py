@@ -14,7 +14,7 @@ import struct
 import sys
 import time
 
-sys.path.insert(0, r"E:\DS2\DS2 Scholar PC\tools")
+sys.path.insert(0, r"E:\DS2\Research\DS2 Scholar PC\tools")
 import pcmem  # noqa: E402
 
 secs = float(sys.argv[1]) if len(sys.argv) > 1 else 10.0

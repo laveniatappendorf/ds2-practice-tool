@@ -79,6 +79,9 @@ beeps (or is spoken, with Tools > Spoken feedback ticked).
    off (you can die again).
 2. **Num 1** = full HP. Click **1 HP**, then **Full HP** again. Click **Die** with can't die on: it switches can't die
    off and you die normally.
+   (Added 28 Nov, never run in the game.) Click **Red Tearstone range**: HP drops to 29 % of max, the Messages row says
+   "player HP N, Red Tearstone range", and the entry unticks itself. While hollow, N should be 29 % of the shortened
+   bar. The app's P17 in `PLAYTESTS.md` has the damage check.
 
 **Positions** (somewhere safe, with room around you)
 3. **Num 7** saves position 1; walk away and turn; **Num 9** puts you back, facing the way you were.

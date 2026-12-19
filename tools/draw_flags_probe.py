@@ -10,7 +10,7 @@ this probe tries the game's static objects as X and prints what it finds.
 """
 import sys
 
-sys.path.insert(0, r"E:\DS2\DS2 Scholar PC\tools")
+sys.path.insert(0, r"E:\DS2\Research\DS2 Scholar PC\tools")
 import pcmem  # noqa: E402
 
 g = pcmem.Game(write=False)

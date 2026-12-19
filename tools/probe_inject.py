@@ -30,7 +30,7 @@ DLL = os.path.join(RUN, NAME + ".dll")
 LOG = os.path.join(RUN, NAME + ".log")
 OTHER = "ds2pt_probe.dll" if WHICH == "view" else "ds2pt_view.dll"
 
-sys.path.insert(0, r"E:\DS2\DS2 Scholar PC\tools")
+sys.path.insert(0, r"E:\DS2\Research\DS2 Scholar PC\tools")
 import pcmem  # noqa: E402  (find_process, module list, the offline rule)
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)

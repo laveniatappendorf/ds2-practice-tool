@@ -29,8 +29,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 LOGS = [os.path.join(ROOT, "app", "run", "ds2pt_view.log"), os.path.join(ROOT, "dll", "run", "ds2pt_view.log")]
-PARAMDEF = r"E:\DS2\DS2 Network Test\tools"          # paramdef.py (SmithBox DS2S defs)
-REGULATION = r"E:\DS2\DS2 Scholar PC\regulation"     # SOTFS 1.0.3.0's params
+PARAMDEF = r"E:\DS2\Research\DS2 Network Test\tools"          # paramdef.py (SmithBox DS2S defs)
+REGULATION = r"E:\DS2\Research\DS2 Scholar PC\regulation"     # SOTFS 1.0.3.0's params
 DAMAGE_TABLES = ("EnemyDamageParam", "PlayerDamageParam", "SystemDamageParam")
 
 NUM = r"-?\d+(?:\.\d+)?"

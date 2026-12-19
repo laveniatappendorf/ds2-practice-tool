@@ -65,6 +65,7 @@ TREE = [
         A(11, "playerNoDeath", "Can't die (HP stops at 1, you still take hits)", "Num /"),
         A(12, "playerFullHp", "Full HP", "Num 1"),
         A(13, "playerOneHp", "1 HP"),
+        A(15, "playerRedTearstone", "Red Tearstone range (HP to 29 % of max)"),
         A(14, "playerDie", "Die"),
     ]),
     H(20, "Positions", [
@@ -898,6 +899,14 @@ def test():
     expect("full HP: HP = cap, the entry unticks itself", h.w.i32(HPA) == 600 and not h.active(12) and "player HP 600" in t, t)
     h.press("playerOneHp")
     expect("1 HP", h.w.i32(HPA) == 1)
+    t = h.press("playerRedTearstone")
+    expect("Red Tearstone: 29 % of 600 = 174, the entry unticks itself", h.w.i32(HPA) == 174 and not h.active(15)
+           and "174" in t, (h.w.i32(HPA), t))
+    h.w.d(PC + 0x174, 450); h.press("playerRedTearstone")
+    expect("Red Tearstone: a lower cap wins, 29 % of 450 = 130", h.w.i32(HPA) == 130, h.w.i32(HPA))
+    h.w.d(PC + 0x174, 600); h.w.d(MAXHP, 300); h.press("playerRedTearstone")
+    expect("Red Tearstone: a lower max wins, 29 % of 300 = 87", h.w.i32(HPA) == 87, h.w.i32(HPA))
+    h.w.d(MAXHP, 600)
     h.press("playerNoDeath"); h.press("playerDie")
     expect("die: switches can't die off (entry unticked), floor -99999, HP 0", not h.active(11) and h.w.i32(MIN) == -99999
            and h.w.i32(HPA) == 0, (h.active(11), h.w.i32(MIN), h.w.i32(HPA)))

@@ -24,6 +24,11 @@ Entries P1, P2... Record PASS / FAIL / notes under each. Nothing here has been r
 - Full HP, 1 HP, Die (you should die normally).
 - Can't die on, take damage until 1 HP: you stay at 1. Off again: you can die.
 
+**30 Nov 2026 (L81, Sir Alonne, `Testing\Completed\L81 Alonne beam counter kick\logs`):** **1 HP: PASS**: the button set HP to
+1 (write log 19:05:27; the hit log read HP 1 from then on), and Lifegem heals rose from it. **Can't die: not
+separable**: the player stayed at 1 HP through counters and grabs, but `pcmem.py nodeath` had also left min HP at 1,
+so the tool's own effect wasn't isolated.
+
 ## P3 Positions
 
 - Num7 saves slot 1, walk away, Num9 brings you back (facing too).
@@ -46,6 +51,12 @@ Entries P1, P2... Record PASS / FAIL / notes under each. Nothing here has been r
 - Freeze HP, then hit it: its HP should not go down.
 - Can't die, hit it to 1 HP: it stays alive. Untick: it can die.
 - 1 HP, Full HP, Kill (it should die normally and drop souls).
+
+**7 Dec 2026 (L80, Boss Arena Duels run, Clean Install Test copy, `Testing\Completed\L80 Arena Duels rush B63\logs`):** **Kill
+(Ctrl+F8, locked on): PASS on 13 bosses** (Dragonrider through the Burnt Ivory King; the Pursuer was killed by hand).
+Each kill counted as a normal win: the boss rush's win flow went on to the next boss every time (shufflewatch: a DONE
+flag per boss, the run COMPLETE at the end). Souls weren't checked. Freeze HP, Can't die, 1 HP and Full HP on a target:
+not run.
 
 ## P7 All enemies can't die
 
@@ -102,6 +113,10 @@ boss the repeat hook already passed on. Target panel, "Pick a move".
 6. Try one marked **(unused)** that the line says can still play (The Rotten's 0, 20 or 21): does the cut move play?
 7. Untick: the boss goes back to choosing its own attacks.
 
+**30 Nov 2026 (L81 run A0, Sir Alonne):** steps 1, 2 and 7 **PASS**: with 20 ticked (hook in at 18:43:31), all 17 of
+his picks were replaced by 20 (`movelog_pc.py` shows each pick "forced -> 20"); after unticking (18:56:07) the next
+run's move log shows nothing forced. Steps 3-6 not tried.
+
 ## P14 Naming a move
 
 1. Pick a move, type a name, **Save name**. The list entry changes to "13 - your name".
@@ -145,3 +160,23 @@ What a wrong result means: mirrored, upside down or sideways text = the camera r
 the code (`findings\camera-record.md` is wrong: errata entry). No name and "no usable camera" = the view log's
 "label: camera refused: ..." line says which check failed. A name that grows and shrinks with distance = the field of
 view or pixel height was read wrong.
+
+## P17 Red Tearstone range (built 28 Nov, never run in the game)
+
+The **Red Tearstone** button (Player box) sets HP to 29 % of max HP. Wear the Red Tearstone Ring. If you have the Blue
+too, step 4 checks that one.
+
+1. **Human, full HP:** press it. The message line says "player HP N = 29 % of M". M should be your max HP and the bar
+   should drop to just under a third.
+2. **Hollow:** die once (or more) so the bar is shortened, refill, press again. M should now be the shortened max (the
+   hollowing cap), not the full one. Copy the message line.
+3. **Is the Red on?** Hit the same ordinary enemy with the same attack, once at full HP and once after the button (the
+   target panel shows its HP, so you can read the damage). The hit after the button should be bigger, by roughly a
+   fifth. How much bigger isn't known yet, because where the x1.2 lands in the damage chain is still open.
+4. **Blue (optional):** let the same enemy hit you with the same attack at full HP and after the button. The second
+   hit should be about a third smaller.
+5. The window's write log (`app\logs`) has "player HP N = 29 % of M (... max A, cap B)". Copy that line for step 2 too.
+
+What a wrong result means: no bigger hit in step 3 while hollow, but a bigger one while human = the ring divides by a
+different HP field than the one the tool picked. Step 2's max and cap numbers say which. No bigger hit either way =
+check that the ring is really equipped, then suspect the 30 % reading of the threshold (`Research\DS2 Scholar PC\findings\tearstone-rings.md`).

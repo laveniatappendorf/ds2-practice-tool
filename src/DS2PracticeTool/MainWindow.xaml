@@ -92,6 +92,8 @@
                             <WrapPanel>
                                 <Button Content="Full HP" Click="Act" Tag="PlayerFullHp"/>
                                 <Button Content="1 HP" Click="Act" Tag="PlayerOneHp"/>
+                                <Button Content="Red Tearstone" Click="Act" Tag="PlayerRedTearstone"
+                                        ToolTip="HP to 29 % of max HP, where the Red and Blue Tearstone Rings work (30 % and below). Uses the lower of max HP and the hollowing cap."/>
                                 <Button Content="Die" Click="Act" Tag="PlayerDie"/>
                                 <CheckBox x:Name="PlayerNoDeath" Content="Can't die" Margin="8,4" VerticalAlignment="Center"
                                           Click="Toggle" Tag="PlayerNoDeath"/>

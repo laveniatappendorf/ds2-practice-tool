@@ -124,6 +124,29 @@ end
 
 P.entries.playerFullHp = {kind = "action", run = function() return playerHp("full", "player full HP") end}
 P.entries.playerOneHp = {kind = "action", run = function() return playerHp(1, "player 1 HP") end}
+
+-- Red Tearstone range: HP to 29 % of the lower of max HP (+170) and the cap (+174), read over a few frames, so the
+-- tearstone rings' "30 % HP or below" gate passes whichever of the two the game divides by. The sources are in the
+-- app's Engine.PlayerTearstoneHp (PS3 Scholar's gate divides HP by the fourth HP field; on PC the cap was seen to
+-- change within a minute in one live log).
+P.TEARSTONE_PERCENT = 29
+P.entries.playerRedTearstone = {kind = "action", run = function()
+  local pc, why = P.inGamePc(); if not pc then return nil, why end
+  local low, max, cap
+  for k = 1, 4 do
+    if k > 1 then sleep(15) end
+    max, cap = P.i32(pc + P.OFF.maxHp), P.i32(pc + P.OFF.capHp)
+    for _, v in ipairs({max or 0, cap or 0}) do
+      if v > 0 and (not low or v < low) then low = v end
+    end
+  end
+  if not low then return nil, "max HP not readable" end
+  local hp = math.max(1, math.floor(low * P.TEARSTONE_PERCENT / 100))
+  local ok, err = P.write("i32", pc + P.OFF.hp, hp, string.format(
+    "player HP %d = %d %% of %d (Red Tearstone range; max %s, cap %s)", hp, P.TEARSTONE_PERCENT, low, tostring(max), tostring(cap)))
+  if not ok then return nil, err end
+  return string.format("player HP %d, Red Tearstone range", hp)
+end}
 P.entries.playerDie = {kind = "action", run = function()
   local pc, why = P.inGamePc(); if not pc then return nil, why end
   local ok, err = needOffline(); if not ok then return nil, err end

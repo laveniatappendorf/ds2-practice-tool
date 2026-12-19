@@ -421,6 +421,7 @@ public sealed class Engine : IDisposable
                 W(_pc + Game.HpOff, MemoryExt.I32Bytes(_g.M.I32(_pc + Game.CapHpOff)), "player full HP"); break;
             case ActionId.PlayerOneHp:
                 W(_pc + Game.HpOff, MemoryExt.I32Bytes(1), "player 1 HP"); break;
+            case ActionId.PlayerRedTearstone: PlayerTearstoneHp(); break;
             case ActionId.PlayerDie:
                 if (_playerNoDeath) TogglePlayerNoDeath();
                 if (_g.M.I32(_pc + Game.MinHpOff) > 0) W(_pc + Game.MinHpOff, MemoryExt.I32Bytes(-99999), "player min HP -> -99999 (die)");
@@ -474,6 +475,32 @@ public sealed class Engine : IDisposable
             _playerOldMin = null; _playerNoDeathPc = 0;
             Say("player can't die: off");
         }
+    }
+
+    /// <summary>HP to Settings.TearstonePercent (29) % of max HP, inside the tearstone rings' range. Both rings test the
+    /// wearer's HP percentage against a threshold byte of 30, passing at 30 or below (DS2 Scholar PC findings
+    /// tearstone-rings.md: the Blue's gate at 0x1401378ff, code; the PC function that gives the percentage sits in the
+    /// protected region). On PS3 Scholar, which is unprotected, the Red's gate in FUN_008b3a38 calls FUN_004db58c on
+    /// [chr+0x1B8], which returns X+0xFC / X+0x108 x a constant, X = [[chr+0x1B8]]. +0xFC is the PS3 character's HP, so
+    /// X is very likely the character itself (not checked), and the divisor its fourth HP field. On PC that would be the
+    /// cap (+0x174) if the order is the same, also not checked. The cap read both 2394 and 2274 within a minute in one
+    /// live log (Boss Arena B57, 16 Nov, hollow character; cause unknown). So this takes the lowest of max (+0x170) and
+    /// cap (+0x174) over a few frames: 29 % of that is in range whichever field the game divides by.</summary>
+    void PlayerTearstoneHp()
+    {
+        if (_g == null) return;
+        int pct = Math.Clamp(Settings.TearstonePercent, 1, 30), low = int.MaxValue, max = 0, cap = 0;
+        for (int k = 0; k < 4; k++)
+        {
+            if (k > 0) Thread.Sleep(15);   // about one frame at 60 fps between reads
+            max = _g.M.I32(_pc + Game.MaxHpOff); cap = _g.M.I32(_pc + Game.CapHpOff);
+            if (max > 0) low = Math.Min(low, max);
+            if (cap > 0) low = Math.Min(low, cap);
+        }
+        if (low == int.MaxValue) { Say($"Red Tearstone range: max HP not readable (max {max}, cap {cap})"); return; }
+        int hp = Math.Max(1, (int)((long)low * pct / 100));
+        W(_pc + Game.HpOff, MemoryExt.I32Bytes(hp), $"player HP {hp} = {pct} % of {low} (Red Tearstone range; max {max}, cap {cap})");
+        Say($"player HP {hp} = {pct} % of {low}: Red Tearstone range");
     }
 
     /// <summary>the game's own "draw characters" switch (Game.DrawSwitches + 0x1FDC): 0 = character models not drawn,

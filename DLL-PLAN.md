@@ -98,7 +98,7 @@ recommended.
 ## 5a. Two layers: what is drawn and what is tested
 
 The author, 11 Nov: the earlier hitbox findings matter for this tool. They are in
-`DS2 Scholar PC\findings\phantom-hitboxes-pc.md` (LordRadai's claims checked in code 2 Nov, live 6 and 7 Nov). In short:
+`Research\DS2 Scholar PC\findings\phantom-hitboxes-pc.md` (LordRadai's claims checked in code 2 Nov, live 6 and 7 Nov). In short:
 
 | Finding | Status | What it means for a viewer |
 |---|---|---|
@@ -569,7 +569,7 @@ weapon touching its own wielder as "own" (not a hit), which the dumps' TOUCH wor
   press came before the deletion), so thread and context for the draw are not on record; the next run records them.
   Next: L2 (the author, in progress), then D2.
 - 11 Nov 2026 (after D1): **D2 built offline** (`dll\view` 0.2, 44 KB). No constructor hooks: the 6 Nov live
-  work (`DS2 Scholar PC\tools\hitlog_pc.py`) already had the game's list, DamageManager [[exe+16148F0] + 10], vector
+  work (`Research\DS2 Scholar PC\tools\hitlog_pc.py`) already had the game's list, DamageManager [[exe+16148F0] + 10], vector
   +10 / +18 of 0x128-byte records with the PXBullet at +08. Each frame in pass 1 the DLL reads that list with
   fail-safe reads, places each sphere / capsule by the bullet's target position and rotation, and draws it as lines
   (capsule 136 vertices, sphere 96; at most 160 shapes a frame). F11 now cycles off -> attack hitboxes -> + player

@@ -6,7 +6,7 @@ namespace DS2PracticeTool.Core;
 /// <summary>Every action a hotkey or button can run.</summary>
 public enum ActionId
 {
-    PlayerFullHp, PlayerOneHp, PlayerDie, PlayerNoDeath,
+    PlayerFullHp, PlayerOneHp, PlayerRedTearstone, PlayerDie, PlayerNoDeath,
     SavePos1, LoadPos1, SavePos2, LoadPos2, SavePos3, LoadPos3,
     NudgeForward, NudgeBack, NudgeLeft, NudgeRight, NudgeUp, NudgeDown, UndoMove,
     TargetKill, TargetOneHp, TargetFullHp, TargetFreezeHp, TargetNoDeath,
@@ -23,6 +23,7 @@ public static class ActionNames
     {
         ActionId.PlayerFullHp => "Player: full HP",
         ActionId.PlayerOneHp => "Player: 1 HP",
+        ActionId.PlayerRedTearstone => "Player: Red Tearstone range (HP to 29 % of max)",
         ActionId.PlayerDie => "Player: die",
         ActionId.PlayerNoDeath => "Player: can't die (toggle)",
         ActionId.SavePos1 => "Save position 1", ActionId.LoadPos1 => "Restore position 1",
@@ -95,6 +96,9 @@ public sealed class Settings
     /// where you stood before the move.</summary>
     public bool CatchFalls { get; set; } = true;
     public bool AlwaysOnTop { get; set; }
+    /// <summary>"Red Tearstone range" sets HP to this percentage of max HP (1 to 30). The tearstone rings work at 30 % HP
+    /// and below; 29 leaves room for rounding.</summary>
+    public int TearstonePercent { get; set; } = 29;
     /// <summary>restoring a saved position also restores the HP and stamina saved with it (DS2S-META's "Restore state").</summary>
     public bool RestoreState { get; set; }
     /// <summary>restoring a saved position also puts the camera back (experimental: the camera chain is unconfirmed).</summary>
