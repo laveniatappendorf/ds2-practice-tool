@@ -1,4 +1,4 @@
-//! DS2 Practice Tool: view DLL 0.12.0. Draws live attack hitboxes and character hurtboxes in the game's 3D scene, holds
+//! DS2 Practice Tool: view DLL 0.13.0. Draws live attack hitboxes and character hurtboxes in the game's 3D scene, holds
 //! or slows the game step, writes one frame's shapes to the log on request, and takes commands from the window. 0.12:
 //! also draws one line of text the window asks for (the target's move name), see label.rs.
 //! It writes no game value and patches no game code (pointers in the exe's read-only data are swapped for
@@ -77,6 +77,7 @@
 //! The label (0.12, label.rs): window -> DLL +400 to +49F (text and how to draw it), DLL -> window +280 to +28C.
 //! Colours: red = normal hitbox, yellow = phantom hitbox (multi-hit / expanding), cyan = the player's hit model,
 //! green = other characters' hit models, blue = ragdolls, white = the player's models while roll i-frames are on,
+//! orange = a character's hit model while it can be counter-hit (0.13; white wins on the player),
 //! magenta cross = a shape that is not a sphere, capsule or box. Everything is logged next to the DLL (ds2pt_view.log).
 #![no_std]
 #![allow(non_snake_case)]
@@ -196,7 +197,7 @@ const LAYER_DRAWN: u32 = 0;
 const LAYER_CONTACT: u32 = 1;
 
 // ---- the link with the window (layout described at the top) ----
-const VERSION: u32 = 0x00_0C_00; // 0.12.0
+const VERSION: u32 = 0x00_0D_00; // 0.13.0
 const LINK_SIZE: usize = 0x1000;
 const LINK_MAGIC: u32 = 0x5632_5344; // "DS2V"
 const LINK_LAYOUT: u32 = 1;
@@ -269,6 +270,17 @@ const BLUE: [f32; 4] = [0.45, 0.5, 1.0, 1.0];
 const LIME: [f32; 4] = [0.3, 1.0, 0.4, 1.0];
 const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+const ORANGE: [f32; 4] = [1.0, 0.5, 0.0, 1.0];
+
+/// 0.13: the character can be counter-hit this frame. The same test as CalcHpDamage (exe 140138d50): status
+/// [chr+0xB8]+0x630 != 0 (raised while [chr+0xC0]+0x54 is, i.e. inside a morpheme event 120 `AttackDuration` window,
+/// 140368e70 / 1403a7ce0), or [chr+0xC0]+0xF4 bit 0x20 (TimeAct 111600, the player's attacks).
+/// Research\DS2 Scholar PC\findings\counter-window-enemies-pc.md.
+unsafe fn counter_open(chr: usize) -> bool {
+    let state = rt::rd_ptr(chr + 0xB8).and_then(|f| rt::rd::<i32>(f + 0x630)).unwrap_or(0);
+    let flag = rt::rd_ptr(chr + 0xC0).and_then(|f| rt::rd::<u8>(f + 0xF4)).unwrap_or(0);
+    (state > 0 && state < 1000) || (flag & 0x20) != 0
+}
 
 /// cos and sin of k x 22.5 degrees (no libm in this build)
 const COS: [f32; 17] = [
@@ -1139,7 +1151,8 @@ unsafe fn collect_hurtboxes(base: usize, gmi: usize, all: bool, st: &mut Stats) 
         // the roll's i-frame counter: not 0 = protected this frame
         let iframes = rt::rd_ptr(p + 0xB8).and_then(|flags| rt::rd::<i32>(flags + 0x5F0)).unwrap_or(0);
         let safe = iframes > 0 && iframes < 100000;
-        collect_character(base, p, if safe { WHITE } else { CYAN }, if safe { WHITE } else { BLUE }, None, &mut n, st);
+        let hit = if safe { WHITE } else if counter_open(p) { ORANGE } else { CYAN };
+        collect_character(base, p, hit, if safe { WHITE } else { BLUE }, None, &mut n, st);
         centre = character_position(p);
     }
     if !all {
@@ -1168,7 +1181,7 @@ unsafe fn collect_hurtboxes(base: usize, gmi: usize, all: bool, st: &mut Stats) 
             continue;
         }
         st.listed += 1;
-        collect_character(base, chr, LIME, BLUE, centre, &mut n, st);
+        collect_character(base, chr, if counter_open(chr) { ORANGE } else { LIME }, BLUE, centre, &mut n, st);
     }
     n
 }
@@ -1405,6 +1418,7 @@ unsafe fn write_dump(base: usize) {
             let i32_at = |off: usize| rt::rd::<i32>(owner + off).unwrap_or(0) as i64;
             let mut l = Line::new().s("character C").dec(k).s(": ");
             l = if owner == player { l.s("the player") } else { l.s("param ").int(i32_at(0x28)) };
+            l = l.s(if counter_open(owner) { " (counter window open)" } else { "" });
             l = l.s(" at ").hex(owner as u64).s(", HP ").int(i32_at(0x168)).s(" / ").int(i32_at(0x170)).s(" (min ").int(i32_at(0x16C)).s(")");
             if owner == player {
                 let iframes = rt::rd_ptr(owner + 0xB8).and_then(|f| rt::rd::<i32>(f + 0x5F0)).unwrap_or(0);
@@ -2045,7 +2059,7 @@ unsafe fn install(base: usize) {
 pub unsafe extern "system" fn DllMain(module: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
     if reason == 1 {
         rt::init_log(module);
-        Line::new().s("---- ds2pt_view 0.12.0 (hitboxes, hurtboxes, two layers, time control, shape dump, window link, line thickness, 640 KB a frame, on-screen label) loaded at ").hex(module as u64).s(", thread ")
+        Line::new().s("---- ds2pt_view 0.13.0 (hitboxes, hurtboxes, two layers, time control, shape dump, window link, line thickness, 640 KB a frame, on-screen label, counter window colour) loaded at ").hex(module as u64).s(", thread ")
             .dec(rt::GetCurrentThreadId() as u64).write();
         open_link();
         install_at(rt::GetModuleHandleA(core::ptr::null()) as usize);

@@ -121,7 +121,9 @@ Engine's chain-load), the window finds it and connects by itself.
 
 - Red = normal attack hitbox, yellow = phantom (multi-hit or expanding: bombs, map hazards), cyan = your hit model
   (the hurtbox), white = your hit model while roll i-frames are on, green = everyone else's, blue = ragdolls (only if
-  ticked: attacks pass through them).
+  ticked: attacks pass through them). Orange (view DLL 0.13) = a character's hit model while it can be counter-hit:
+  an enemy inside its attack's counter window, or you mid-attack (white wins while your i-frames are on). It has no
+  shape of its own; the window comes from each animation's data, not from its hitbox.
 - **Contact layer** (default): where the physics has everything this frame. Red touching cyan here is a hit on this
   frame (checked in the game with pause and slow motion). **Drawn layer**: DebugManager's picture, with hitboxes one
   frame ahead.

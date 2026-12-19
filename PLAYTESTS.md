@@ -192,3 +192,27 @@ different HP field than the one the tool picked. Step 2's max and cap numbers sa
 check that the ring is really equipped, then suspect the 30 % reading of the threshold (`Research\DS2 Scholar PC\findings\tearstone-rings.md`).
 
 **19 Dec 2026 (the author):** PASS: tried in the game, works.
+
+## P18 Counter window colour (view DLL 0.13, built 19 Dec)
+
+A character's hit model turns **orange** while it can be counter-hit. It uses the same test as the game's damage code:
+the enemy's counter state (raised by each attack animation's `AttackDuration` event), or the player's own attack flag.
+Why: `E:\DS2\Research\DS2 Scholar PC\findings\counter-window-enemies-pc.md`.
+
+Setup: close the game. Copy `dll\view\target\x86_64-pc-windows-msvc\release\ds2pt_view.dll` over `app\ds2pt_view.dll`
+(keep the old one if you like). Start the game, Steam offline, load the view DLL from the window, hurtboxes on for
+everyone.
+
+1. **An ordinary enemy (the Forest Ogre):** let it attack. Its hit model should go orange from the start of each attack
+   and back to green before it's fully recovered. It should stay green while it walks or idles.
+2. **Damage matches the colour:** hit it once while orange and once while green, with a weapon whose counter value
+   shows (Claymore: 1.1). The orange hit should be about 10 % bigger.
+3. **You:** swing. Your hit model should go orange from your wind-up into part of your recovery, and white during a
+   roll.
+4. **Najka (Boss Arena):** force a spear cast (move 1). Orange for about the first 90 % of the cast, then green for
+   the last third of a second. During her burrow it should stay green. That would explain L28's 143s.
+5. **F10 dump:** the character line should say "(counter window open)" while orange.
+
+What a wrong result means: never orange on an enemy that's attacking = the state is read from the wrong place (check
+the dump line). Orange but no damage difference = suspect the weapon's counter value or the move's
+`counter_damage_mult` first (some moves carry 0.91). Then L64.
