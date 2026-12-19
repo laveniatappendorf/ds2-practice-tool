@@ -15083,6 +15083,78 @@
     }
    ]
   },
+  "305200": {
+   "name": "Smelter Demon (Boss, blue, DLC; list copied from 305000)",
+   "model": "c3050",
+   "moves": [
+    {
+     "id": 1,
+     "draft": "Sword raise and cast pose (variant)",
+     "used": true
+    },
+    {
+     "id": 2,
+     "draft": "Hunch down, rise and sword raise",
+     "used": true
+    },
+    {
+     "id": 11,
+     "anim": "Attack_11_1_1",
+     "draft": "Spin and low ground sweep",
+     "group": "Second 2",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 13,
+     "anim": "Attack_13_1_1",
+     "draft": "High leap, sword plant, rise",
+     "group": "Second 4",
+     "routed": true,
+     "shot": true
+    },
+    {
+     "id": 14,
+     "anim": "Attack_14_1_1",
+     "draft": "Wide step and downward sword chop",
+     "group": "Second 5",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 15,
+     "anim": "Attack_15_1_1",
+     "draft": "Sideways wind-up and low sword sweep",
+     "group": "Second 6",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 50,
+     "combo": 10,
+     "draft": "Leap slam, crouch, sword stab combo",
+     "used": true
+    },
+    {
+     "id": 51,
+     "combo": 10,
+     "draft": "Leap slam, crouch, sword stab combo",
+     "used": true
+    },
+    {
+     "id": 52,
+     "combo": 12,
+     "draft": "Overhead sword slam, then low swing",
+     "used": true
+    },
+    {
+     "id": 53,
+     "combo": 13,
+     "draft": "High leap, sword plant, rise",
+     "used": true
+    }
+   ]
+  },
   "306000": {
    "name": "Alonne Captain (Katana) - Iron Keep",
    "model": "c3060",

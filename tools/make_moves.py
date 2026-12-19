@@ -96,6 +96,17 @@ def main():
                     c["used"] = True
                     c["combo"] = int(action)
 
+    # enemies the table misses because their attacks come through weapon slots, not EnemyParam's behaviour row:
+    # the blue Smelter Demon (305200, generator 905 in m50_36) points at behaviour row 305020, which sets up no attacks;
+    # its rows are 305001 / 305011 (Research\DS2 Scholar PC\findings\blue-smelter-attack11-pause.md). It shares the red
+    # Smelter's model (c3050), so it takes the red's list until unused_attacks_pc.py follows weapon slots (19 Dec 2026,
+    # found when the picker showed nothing for him in L11).
+    ALIASES = {305200: (305000, "Smelter Demon (Boss, blue, DLC; list copied from 305000)")}
+    for eid, (src, name) in ALIASES.items():
+        if eid not in enemies and src in enemies:
+            enemies[eid] = {"name": name, "model": enemies[src]["model"],
+                            "moves": {k: dict(v) for k, v in enemies[src]["moves"].items()}}
+
     # draft names from the clip sheet, matched by the enemy's animation network
     named = 0
     for e in enemies.values():

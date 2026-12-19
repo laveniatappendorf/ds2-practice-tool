@@ -92,9 +92,10 @@ Any action can be given a key in **Hotkeys...**.
   `move-names.json` next to the exe, so naming a Dragonrider's move names it for every Dragonrider. They replace the
   draft names, which come from the boss clip renders and have not been reviewed. An empty box takes your name off
   again and the draft comes back.
-- **Attack now** is **experimental and has never been tried in the game**: it writes the attack request the AI
-  itself writes, so the enemy should start the picked move without waiting for its script to decide. It may do
-  nothing, or play at the wrong distance.
+- **Attack now** is **experimental**: it writes the attack request the AI itself writes, so the enemy should start
+  the picked move without waiting for its script to decide. It worked when tried in the game on 19 Dec 2026
+  (PLAYTESTS.md P15; which enemies and moves were not recorded), so it may still do nothing on some, or play at the
+  wrong distance.
 - **Repeat attack** is the other way round: wait for the attack you want to practise, then press its key. From then
   on, every time that enemy starts an attack, it uses that one. Side steps (attack ids 30 and 31) are left alone, and
   you can change that list. Press the key again to stop. The panel shows how many attacks the tool has replaced so
@@ -178,6 +179,10 @@ Engine's chain-load), the window finds it and connects by itself.
   `Research\DS2 Scholar PC\findings\unused_attacks_pc.tsv` and `DS2 Boss Move Renders\DS2 Boss Move Clips\DS2 boss moves.xlsx`.
   It never touches `move-names.json`, which holds the names typed in the window; that file is not copied by a build
   either, so neither a rebuild nor a regenerated `moves.json` can overwrite them.
+  An enemy whose attacks come through its weapon slots rather than EnemyParam's behaviour row is missing from that
+  table. The blue Smelter Demon (305200) was found on 19 Dec 2026 (no search for others yet): `make_moves.py` gives
+  him the red Smelter's list
+  (same model) until `unused_attacks_pc.py` follows weapon slots.
 
 Build and test:
 
