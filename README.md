@@ -181,8 +181,7 @@ Engine's chain-load), the window finds it and connects by itself.
   either, so neither a rebuild nor a regenerated `moves.json` can overwrite them.
   An enemy whose attacks come through its weapon slots rather than EnemyParam's behaviour row is missing from that
   table. The blue Smelter Demon (305200) was found on 19 Dec 2026 (no search for others yet): `make_moves.py` gives
-  him the red Smelter's list
-  (same model) until `unused_attacks_pc.py` follows weapon slots.
+  him the red Smelter's list (same model) until `unused_attacks_pc.py` follows weapon slots.
 
 Build and test:
 
