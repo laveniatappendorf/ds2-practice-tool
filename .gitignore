@@ -1,4 +1,4 @@
-# Private repo of the DS2 Practice Tool (28 Nov 2026). Only source, tools, tests, docs and the small data files the
+# Repo of the DS2 Practice Tool (private 28 Nov 2026, public 19 Dec 2026). Only source, tools, tests, docs and the small data files the
 # build needs go in. Before every commit the local pre-commit hook runs the Boss Arena's personal-information sweep
 # (tools\pisweep.py there) on the staged files; never commit with a hit.
 

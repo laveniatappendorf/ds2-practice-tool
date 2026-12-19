@@ -17,12 +17,12 @@ here, 159 for the DLL.
 
 **20 Nov 2026: the move picker.** The target panel now lists every attack an enemy can be asked for, by name, and
 can force the one you choose instead of waiting for it to come up - for boss practice and for recording clips for
-the wiki. Built and tested offline; **not yet tried in the game** (PLAYTESTS.md, P12 to P15).
+the wiki. Built and tested offline; **tried in the game by the author, 19 Dec 2026: all working** (PLAYTESTS.md, P12 to P15).
 
 **28 Nov 2026: the move name on screen (view DLL 0.12).** Under "Pick a move", **Move name on screen** shows the
 target's last attack in the game as "Move 13 - your name for it", above the target or at the top of the screen,
 in white letters with a black edge (the style picked from the mock-ups in `mockups\move-label`). Built and tested
-offline (174 checks here, 192 for the DLL); **not yet tried in the game** (PLAYTESTS.md, P16). The game needs a
+offline (174 checks here, 192 for the DLL); **tried in the game by the author, 19 Dec 2026: working** (PLAYTESTS.md, P16). The game needs a
 restart to take the new DLL.
 
 ## Offline only
@@ -222,6 +222,12 @@ This tool stands on other people's work. Thank you to:
 - Christer Ericson, *Real-Time Collision Detection*, for the segment-to-segment distance the shape dump uses.
 - The on-screen label's letters are the **Hershey Simplex** font (A. V. Hershey, U.S. National Bureau of Standards,
   1967; public domain), taken from OpenCV's copy.
+- **Evan** (known as "Evan the Half Grown Hollow" on Discord) for the community sheet "Dark Souls 2 SOTFS -
+  Comprehensive Enemy Defenses V2", which he built by hand from the game's params. The enemy names in
+  `enemy-names.json` come from it (`tools\make_enemy_names.py`). Evan did not make, check or approve this tool.
+  Original: https://docs.google.com/spreadsheets/d/1Nx5TWlQfiEGv2Q5-o_GcH5EAOhE8YXMtMH4J5bBXKa4/edit?gid=442198114#gid=442198114
 
-Planned licence for this tool: MIT. Before publishing, check that the community enemy-defences sheet's names may be
-shipped in `enemy-names.json`, and keep this list with the release.
+What was taken from the others above is facts about the game (addresses and pointer chains, which DS2S-META
+publishes under the MIT licence) and ideas. No one else's code is copied into this tool.
+
+Licence: MIT (see `LICENSE`). Keep this list with any copy.

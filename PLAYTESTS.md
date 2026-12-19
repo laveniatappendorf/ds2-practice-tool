@@ -1,6 +1,6 @@
 # DS2 Practice Tool: live tests
 
-Entries P1, P2... Record PASS / FAIL / notes under each. Nothing here has been run yet (first build 6 Nov 2026).
+Entries P1, P2... Record PASS / FAIL / notes under each. First build 6 Nov 2026.
 
 ## Setup for the first session (7 Nov)
 
@@ -101,6 +101,8 @@ boss the repeat hook already passed on. Target panel, "Pick a move".
    **This is the first real check of the draft names**, which no one has reviewed yet.
 4. On an ordinary enemy (a Forest hollow) the list is shorter and mostly unnamed: ids and animation names only.
 
+**19 Dec 2026 (the author):** PASS: tried in the game, works.
+
 ## P13 Forcing a move
 
 1. Pick a move you have not seen yet and tick **Always use this one**. The message says which move.
@@ -117,13 +119,17 @@ boss the repeat hook already passed on. Target panel, "Pick a move".
 his picks were replaced by 20 (`movelog_pc.py` shows each pick "forced -> 20"); after unticking (18:56:07) the next
 run's move log shows nothing forced. Steps 3-6 not tried.
 
+**19 Dec 2026 (the author):** PASS: tried in the game, works.
+
 ## P14 Naming a move
 
 1. Pick a move, type a name, **Save name**. The list entry changes to "13 - your name".
 2. `move-names.json` appears next to the exe with it in.
 3. Close and reopen the tool: the name is still there.
 
-## P15 Attack now (experimental, never tried)
+**19 Dec 2026 (the author):** PASS: tried in the game, works.
+
+## P15 Attack now (experimental)
 
 **Expect nothing**, and stop if the game misbehaves. It writes the attack request the AI writes (id at ChrAi + 0x35C,
 then the request bit at + 0x350), which this project has only ever read in the game, never written.
@@ -134,7 +140,9 @@ then the request bit at + 0x350), which this project has only ever read in the g
    from an attack.
 4. Note the answer either way: a working "attack now" takes the waiting out of recording.
 
-## P16 Move name on screen (view DLL 0.12, built 28 Nov, never run in the game)
+**19 Dec 2026 (the author):** PASS: tried in the game, works.
+
+## P16 Move name on screen (view DLL 0.12, built 28 Nov)
 
 Setup: **restart the game** (a game that already has 0.11 loaded can't take 0.12), offline as always, then **Load into
 the game** in the view panel. The Rotten as above. Moves only show your names unless "Use the draft names" is ticked:
@@ -161,7 +169,9 @@ the code (`findings\camera-record.md` is wrong: errata entry). No name and "no u
 "label: camera refused: ..." line says which check failed. A name that grows and shrinks with distance = the field of
 view or pixel height was read wrong.
 
-## P17 Red Tearstone range (built 28 Nov, never run in the game)
+**19 Dec 2026 (the author):** PASS: tried in the game, works.
+
+## P17 Red Tearstone range (built 28 Nov)
 
 The **Red Tearstone** button (Player box) sets HP to 29 % of max HP. Wear the Red Tearstone Ring. If you have the Blue
 too, step 4 checks that one.
@@ -180,3 +190,5 @@ too, step 4 checks that one.
 What a wrong result means: no bigger hit in step 3 while hollow, but a bigger one while human = the ring divides by a
 different HP field than the one the tool picked. Step 2's max and cap numbers say which. No bigger hit either way =
 check that the ring is really equipped, then suspect the 30 % reading of the threshold (`Research\DS2 Scholar PC\findings\tearstone-rings.md`).
+
+**19 Dec 2026 (the author):** PASS: tried in the game, works.
