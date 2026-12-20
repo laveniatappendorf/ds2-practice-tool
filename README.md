@@ -184,6 +184,11 @@ Engine's chain-load), the window finds it and connects by itself.
   An enemy whose attacks come through its weapon slots rather than EnemyParam's behaviour row is missing from that
   table. The blue Smelter Demon (305200) was found on 19 Dec 2026 (no search for others yet): `make_moves.py` gives
   him the red Smelter's list (same model) until `unused_attacks_pc.py` follows weapon slots.
+  The Boss Arena's remixed bosses (Looking Glass Armour 504100, Nameless Alonne 680100, Crucible Dragonslayer 625100)
+  are copies on new enemy ids, so they are missing from that table too. `make_moves.py` reads
+  `DS2 Boss Arena\remixed\remixed.json` and gives each one its original's attack ids, without the original's draft
+  names, since the moves are different ones. Until 20 Dec 2026 that was a separate patch on `app\moves.json`
+  (`anim_port\practice_moves.py`), which every regeneration wiped.
 
 Build and test:
 

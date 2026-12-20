@@ -22669,6 +22669,134 @@
     }
    ]
   },
+  "504100": {
+   "name": "Looking Glass Armour (Boss Arena remix; list copied from 504000)",
+   "model": "c5041",
+   "moves": [
+    {
+     "id": 1,
+     "group": "Base 2",
+     "routed": true,
+     "shot": true,
+     "used": true
+    },
+    {
+     "id": 5,
+     "group": "Base 6",
+     "routed": true,
+     "shot": true,
+     "used": true
+    },
+    {
+     "id": 6,
+     "group": "Base 7",
+     "routed": true,
+     "shot": true,
+     "used": true
+    },
+    {
+     "id": 7,
+     "group": "Base 8",
+     "routed": true,
+     "shot": true
+    },
+    {
+     "id": 8,
+     "used": true
+    },
+    {
+     "id": 9,
+     "used": true
+    },
+    {
+     "id": 11,
+     "group": "Second 2",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 15,
+     "group": "Second 6",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 16,
+     "group": "Second 7",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 18,
+     "group": "Second 9",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 20,
+     "group": "Third 1",
+     "shot": true
+    },
+    {
+     "id": 21,
+     "group": "Third 2",
+     "shot": true
+    },
+    {
+     "id": 22,
+     "group": "Third 3",
+     "shot": true
+    },
+    {
+     "id": 23,
+     "group": "Third 4",
+     "shot": true
+    },
+    {
+     "id": 30,
+     "used": true
+    },
+    {
+     "id": 31,
+     "used": true
+    },
+    {
+     "id": 50,
+     "combo": 12,
+     "used": true
+    },
+    {
+     "id": 51,
+     "combo": 13,
+     "used": true
+    },
+    {
+     "id": 52,
+     "combo": 14,
+     "used": true
+    },
+    {
+     "id": 53,
+     "combo": 14,
+     "used": true
+    },
+    {
+     "id": 54,
+     "combo": 2,
+     "used": true
+    },
+    {
+     "id": 55,
+     "combo": 3,
+     "used": true
+    },
+    {
+     "id": 56,
+     "combo": 4,
+     "used": true
+    }
+   ]
+  },
   "506100": {
    "name": "Darklurker (Boss)",
    "model": "c5061",
@@ -25162,6 +25290,89 @@
      "id": 52,
      "combo": 12,
      "draft": "Two-part low spear combo",
+     "used": true
+    }
+   ]
+  },
+  "625100": {
+   "name": "Crucible Dragonslayer (Boss Arena remix; list copied from 625000)",
+   "model": "c6251",
+   "moves": [
+    {
+     "id": 0,
+     "group": "Base 1",
+     "shot": true
+    },
+    {
+     "id": 13,
+     "group": "Second 4",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 14,
+     "group": "Second 5",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 15,
+     "group": "Second 6",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 16,
+     "group": "Second 7",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 17,
+     "group": "Second 8",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 18,
+     "group": "Second 9",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 19,
+     "group": "Second 10",
+     "routed": true,
+     "shot": true,
+     "used": true
+    },
+    {
+     "id": 20,
+     "group": "Third 1",
+     "routed": true,
+     "shot": true,
+     "used": true
+    },
+    {
+     "id": 21,
+     "group": "Third 2",
+     "routed": true,
+     "shot": true,
+     "used": true
+    },
+    {
+     "id": 50,
+     "combo": 10,
+     "used": true
+    },
+    {
+     "id": 51,
+     "combo": 11,
+     "used": true
+    },
+    {
+     "id": 52,
+     "combo": 12,
      "used": true
     }
    ]
@@ -31062,6 +31273,131 @@
      "id": 56,
      "combo": 15,
      "draft": "Sideways slashes and rising cut combo",
+     "used": true
+    }
+   ]
+  },
+  "680100": {
+   "name": "Nameless Alonne (Boss Arena remix; list copied from 680000)",
+   "model": "c6801",
+   "moves": [
+    {
+     "id": 0,
+     "group": "Base 1",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 4,
+     "group": "Base 5",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 5,
+     "group": "Base 6",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 6,
+     "group": "Base 7",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 7,
+     "group": "Base 8",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 9,
+     "group": "Base 10",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 13,
+     "group": "Second 4",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 14,
+     "group": "Second 5",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 15,
+     "group": "Second 6",
+     "routed": true
+    },
+    {
+     "id": 16,
+     "group": "Second 7",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 17,
+     "group": "Second 8",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 18,
+     "group": "Second 9",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 19,
+     "group": "Second 10",
+     "routed": true,
+     "used": true
+    },
+    {
+     "id": 20,
+     "group": "Third 1",
+     "routed": true,
+     "shot": true,
+     "used": true
+    },
+    {
+     "id": 50,
+     "combo": 10,
+     "used": true
+    },
+    {
+     "id": 51,
+     "combo": 10,
+     "used": true
+    },
+    {
+     "id": 52,
+     "combo": 11,
+     "used": true
+    },
+    {
+     "id": 53,
+     "combo": 12,
+     "used": true
+    },
+    {
+     "id": 54,
+     "combo": 15,
+     "used": true
+    },
+    {
+     "id": 55,
+     "combo": 10,
+     "used": true
+    },
+    {
+     "id": 56,
+     "combo": 15,
      "used": true
     }
    ]
